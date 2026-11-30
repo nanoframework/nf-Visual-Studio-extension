@@ -6,6 +6,7 @@ using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using nanoFramework.Tools.Debugger;
+using nanoFramework.Tools.Debugger.PortSerial;
 using nanoFramework.Tools.Debugger.PortTcpIp;
 
 namespace nanoFramework.Tools.VisualStudio.Extension
@@ -28,7 +29,12 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                     List<string> serialPortList = NanoSettings.GetPortExclusionList();
 
                     // create serial instance with device watchers stopped
-                    PortBase serialDebug = PortBase.CreateInstanceForSerial(false, serialPortList);
+                    _serialManager = new PortSerialManager(
+                        false,
+                        serialPortList,
+                        enableMcubootSmpProbe: NanoSettings.McubootSmpDiscoveryEnabled);
+
+                    PortBase serialDebug = _serialManager;
 
                     // create network instance with device watchers stopped
                     // the network devices are the ones that announce themselves, with discovery off the UDP listener is never opened and none is listed
@@ -53,6 +59,21 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                 }
 
                 return _debugClient;
+            }
+        }
+
+        PortSerialManager _serialManager = null;
+
+        /// <summary>
+        /// The manager of the serial devices.
+        /// </summary>
+        public PortSerialManager SerialManager
+        {
+            get
+            {
+                _ = DebugClient;
+
+                return _serialManager;
             }
         }
 

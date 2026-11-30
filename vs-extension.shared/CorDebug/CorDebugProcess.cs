@@ -350,7 +350,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                             {
                                 MessageCentre.InternalErrorWriteLine($"Device is running nanoCLR, requesting a restart and pause of debugger ({retry + 1}/{maxOperationRetries}).");
 
-                                bool rebootSuccessful = _engine.RebootDevice(RebootOptions.ClrOnly | RebootOptions.WaitForDebugger);
+                                bool rebootSuccessful = Device.RebootDevice(RebootOptions.ClrOnly | RebootOptions.WaitForDebugger);
 
                                 if (rebootSuccessful)
                                 {
@@ -1364,7 +1364,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
             if (!fDidDeploy)
             {
-                Engine.RebootDevice(RebootOptions.ClrOnly | RebootOptions.WaitForDebugger);
+                Device.RebootDevice(RebootOptions.ClrOnly | RebootOptions.WaitForDebugger);
             }
 
             DebugAssert(_debugPort == port, "Error creating device process.");
@@ -1596,7 +1596,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                     try
                     {
                         // need to reboot device to clear memory leaks which are caused by the running app stopping execution and leaving C/C++ vars orphaned in the CRT heap
-                        _engine.RebootDevice(RebootOptions.NormalReboot);
+                        Device.RebootDevice(RebootOptions.NormalReboot);
                     }
                     finally
                     {
