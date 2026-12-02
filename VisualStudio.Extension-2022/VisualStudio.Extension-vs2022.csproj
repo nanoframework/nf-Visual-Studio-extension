@@ -2,6 +2,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net472</TargetFramework>
+    <!-- nanoFramework.TestFramework only ships net48/netnano libs; it is bundled as a .nupkg, its assemblies are not referenced -->
+    <AssetTargetFallback>$(AssetTargetFallback);net48</AssetTargetFallback>
     <Platforms>AnyCPU;x64</Platforms>
     <PlatformTarget>AnyCPU</PlatformTarget>
     <OutputType>Library</OutputType>
@@ -75,13 +77,13 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Content Include="$(PkgnanoFramework_CoreLibrary)\nanoFramework.CoreLibrary.2.0.0-preview.30.nupkg">
-      <Link>Packages\nanoFramework.CoreLibrary.2.0.0-preview.30.nupkg</Link>
+    <Content Include="$(PkgnanoFramework_CoreLibrary)\nanoFramework.CoreLibrary.2.0.0-preview.125.nupkg">
+      <Link>Packages\nanoFramework.CoreLibrary.2.0.0-preview.125.nupkg</Link>
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
       <IncludeInVSIX>true</IncludeInVSIX>
     </Content>
-    <Content Include="$(PkgnanoFramework_TestFramework)\nanoFramework.TestFramework.4.0.0-preview.45.nupkg">
-      <Link>Packages\nanoFramework.TestFramework.4.0.0-preview.45.nupkg</Link>
+    <Content Include="$(PkgnanoFramework_TestFramework)\nanoFramework.TestFramework.4.0.0-preview.74.nupkg">
+      <Link>Packages\nanoFramework.TestFramework.4.0.0-preview.74.nupkg</Link>
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
       <IncludeInVSIX>true</IncludeInVSIX>
     </Content>
@@ -241,10 +243,10 @@
     <PackageReference Include="Microsoft.VisualStudio.Extensibility.Sdk" Version="17.14.40608" PrivateAssets="all" />
     <PackageReference Include="Microsoft.VisualStudio.ProjectSystem.Sdk" Version="17.9.380" />
     <PackageReference Include="Microsoft.VisualStudio.SDK" Version="17.14.40265" />
-    <PackageReference Include="nanoFramework.CoreLibrary" Version="2.0.0-preview.30" GeneratePathProperty="true">
+    <PackageReference Include="nanoFramework.CoreLibrary" Version="2.0.0-preview.125" GeneratePathProperty="true">
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
-    <PackageReference Include="nanoFramework.TestFramework" Version="4.0.0-preview.45" GeneratePathProperty="true">
+    <PackageReference Include="nanoFramework.TestFramework" Version="4.0.0-preview.74" GeneratePathProperty="true" NoWarn="NU1701">
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
       <PrivateAssets>all</PrivateAssets>
     </PackageReference>

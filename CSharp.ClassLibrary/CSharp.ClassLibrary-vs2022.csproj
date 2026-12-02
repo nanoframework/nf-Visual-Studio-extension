@@ -63,7 +63,14 @@
     <ErrorReport>prompt</ErrorReport>
     <WarningLevel>4</WarningLevel>
   </PropertyGroup>
-  <Import Project="CSharp.ClassLibrary.Shared.projitems" Label="Shared" />
+  <ItemGroup>
+    <Content Include="CSLibrary.ico" />
+    <None Include="AssemblyInfo.cs" />
+    <None Include="Class1.cs" />
+    <None Include="NFClassLibrary.nfproj">
+      <SubType>Designer</SubType>
+    </None>
+  </ItemGroup>
   <ItemGroup>
     <VSTemplate Include="CS.ClassLibrary-vs2022.vstemplate">
       <SubType>Designer</SubType>
