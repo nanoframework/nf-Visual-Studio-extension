@@ -86,6 +86,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             { "port_blacklist_set", !string.IsNullOrEmpty(NanoSettings.PortExclusionList) },
             { "process_stacktrace", NanoSettings.ProcessStackTrace },
             { "network_discovery", NanoSettings.NetworkDiscoveryEnabled },
+            { "mcuboot_smp_discovery", NanoSettings.McubootSmpDiscoveryEnabled },
             { "vd_network", NanoSettings.VirtualDeviceUsesNetwork },
         };
 

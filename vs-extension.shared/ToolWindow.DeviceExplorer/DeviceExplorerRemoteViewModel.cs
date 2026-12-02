@@ -84,6 +84,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             RebootClrCommand = new AsyncCommand((parameter, cancellationToken) => DeviceOperations.RebootAsync(RebootOptions.ClrOnly));
             RebootNanoBooterCommand = new AsyncCommand((parameter, cancellationToken) => DeviceOperations.RebootAsync(RebootOptions.EnterNanoBooter));
             RebootBootloaderCommand = new AsyncCommand((parameter, cancellationToken) => DeviceOperations.RebootAsync(RebootOptions.EnterProprietaryBooter));
+            RebootMcubootCommand = new AsyncCommand((parameter, cancellationToken) => DeviceOperations.RebootAsync(RebootOptions.EnterMcubootSerial));
             RescanCommand = new AsyncCommand((parameter, cancellationToken) =>
             {
                 DeviceOperations.RescanDevices();
@@ -332,6 +333,9 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         public AsyncCommand RebootBootloaderCommand { get; }
 
         [DataMember]
+        public AsyncCommand RebootMcubootCommand { get; }
+
+        [DataMember]
         public AsyncCommand RescanCommand { get; }
 
         [DataMember]
@@ -577,15 +581,18 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         {
             bool canRun = DeviceOperations.CanRunDeviceOperation;
 
-            PingCommand.CanExecute = canRun;
-            CapabilitiesCommand.CanExecute = canRun;
-            EraseCommand.CanExecute = canRun;
-            NetworkConfigurationCommand.CanExecute = canRun;
+            bool canRunWireProtocol = canRun && !DeviceOperations.IsMcubootSmp(_selectedDevice?.Device);
+
+            PingCommand.CanExecute = canRunWireProtocol;
+            CapabilitiesCommand.CanExecute = canRunWireProtocol;
+            EraseCommand.CanExecute = canRunWireProtocol;
+            NetworkConfigurationCommand.CanExecute = canRunWireProtocol;
             RebootCommand.CanExecute = DeviceOperations.CanReboot(null);
             RebootClrCommand.CanExecute = DeviceOperations.CanReboot(RebootOptions.ClrOnly);
             RebootNanoBooterCommand.CanExecute = DeviceOperations.CanReboot(RebootOptions.EnterNanoBooter);
             RebootBootloaderCommand.CanExecute = DeviceOperations.CanReboot(RebootOptions.EnterProprietaryBooter);
-            RebootOptionsAvailable = RebootClrCommand.CanExecute || RebootNanoBooterCommand.CanExecute || RebootBootloaderCommand.CanExecute;
+            RebootMcubootCommand.CanExecute = DeviceOperations.CanReboot(RebootOptions.EnterMcubootSerial);
+            RebootOptionsAvailable = RebootClrCommand.CanExecute || RebootNanoBooterCommand.CanExecute || RebootBootloaderCommand.CanExecute || RebootMcubootCommand.CanExecute;
             RescanCommand.CanExecute = _deviceExplorer != null && DeviceOperations.CanRescan;
             CopyDetailsCommand.CanExecute = _selectedDevice != null;
             PropertiesCommand.CanExecute = _selectedDevice != null;
@@ -881,6 +888,11 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                 Icon = ImageMoniker.KnownValues.Processor;
                 Kind = "Virtual device";
             }
+            else if (device.IsMcubootSmp)
+            {
+                Icon = ImageMoniker.KnownValues.Processor;
+                Kind = "MCUboot device";
+            }
             else if (device.Transport == TransportType.TcpIp)
             {
                 Icon = ImageMoniker.KnownValues.Network;
@@ -998,7 +1010,9 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             }
 
             var lines = DeviceOperations.GetDeviceDetails(Device)
-                .Where(d => d.Key is "Target" or "Platform" or "Connection" or "CLR version" or "Firmware" or "Booter")
+                .Where(d => d.Key is "Target" or "Platform" or "Connection" or "CLR version" or "Firmware" or "Booter"
+                    or "MCUboot" or "nanoMCUboot" or "Deployment available"
+                    or "CLR primary" or "CLR secondary" or "Deployment primary" or "Deployment secondary")
                 .Select(d => $"{d.Key}: {d.Value}");
 
             string lockedExplanation = Device.AuthenticationState switch

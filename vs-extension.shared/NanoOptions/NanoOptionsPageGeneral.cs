@@ -48,6 +48,12 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         [DefaultValue("")]
         public string PortExclusionList { get; set; } = string.Empty;
 
+        [Category(DevicesCategory)]
+        [DisplayName("Find MCUboot SMP devices")]
+        [Description("Looks for devices running the MCUboot SMP client (serial recovery) on the serial ports that don't answer as nanoFramework devices. Probing writes an SMP request to those ports, so turn this off if that is a concern for the devices connected. Takes effect on the next device scan.")]
+        [DefaultValue(true)]
+        public bool McubootSmpDiscoveryEnabled { get; set; } = true;
+
         [Category(NetworkDevicesCategory)]
         [DisplayName("Find network devices")]
         [Description("Finds the devices that announce themselves on the network (UDP broadcast), to debug them over TCP. Network devices are only listed when they are found this way: with this off, no network devices are listed at all, including the virtual device in network mode. Takes effect the next time Visual Studio starts.")]
@@ -78,6 +84,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             IncludeConfigBlockInDeploymentImage = NanoSettings.IncludeConfigBlockInDeploymentImage;
             FlashDumpCachePath = NanoSettings.FlashDumpCachePath;
             PortExclusionList = NanoSettings.PortExclusionList;
+            McubootSmpDiscoveryEnabled = NanoSettings.McubootSmpDiscoveryEnabled;
             NetworkDiscoveryEnabled = NanoSettings.NetworkDiscoveryEnabled;
             NetworkDiscoveryPort = NanoSettings.NetworkDiscoveryPort;
         }
@@ -92,6 +99,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             NanoSettings.IncludeConfigBlockInDeploymentImage = IncludeConfigBlockInDeploymentImage;
             NanoSettings.FlashDumpCachePath = FlashDumpCachePath?.Trim();
             NanoSettings.PortExclusionList = PortExclusionList?.Trim();
+            NanoSettings.McubootSmpDiscoveryEnabled = McubootSmpDiscoveryEnabled;
             NanoSettings.NetworkDiscoveryEnabled = NetworkDiscoveryEnabled;
             NanoSettings.NetworkDiscoveryPort = NetworkDiscoveryPort;
         }
@@ -100,6 +108,9 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         {
             // the device watchers use the new list from now on
             NanoFrameworkPackage.NanoDeviceCommService.DebugClient.PortExclusionList = NanoSettings.GetPortExclusionList();
+
+            // the MCUboot SMP probe is checked on every device scan, no restart needed
+            NanoFrameworkPackage.NanoDeviceCommService.SerialManager.EnableMcubootSmpProbe = NanoSettings.McubootSmpDiscoveryEnabled;
 
             if (_restartNeeded)
             {

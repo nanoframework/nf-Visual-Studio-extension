@@ -83,6 +83,15 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             .Where(p => p.Length > 0)
             .ToList();
 
+        /// <summary>
+        /// Look for devices running the MCUboot SMP client on the serial ports. Default is <see langword="true"/>.
+        /// </summary>
+        public static bool McubootSmpDiscoveryEnabled
+        {
+            get => Get(true);
+            set => Set(value);
+        }
+
         #endregion
 
         #region network devices

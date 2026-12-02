@@ -240,6 +240,7 @@
                             <MenuItem Header="Reboot _CLR" Command="{Binding RebootClrCommand}" />
                             <MenuItem Header="Reboot to _nanoBooter" Command="{Binding RebootNanoBooterCommand}" />
                             <MenuItem Header="Reboot to _bootloader" Command="{Binding RebootBootloaderCommand}" />
+                            <MenuItem Header="Reboot to _MCUboot" Command="{Binding RebootMcubootCommand}" />
                         </MenuItem>
                     </Menu>
                 </StackPanel>
@@ -370,9 +371,12 @@
                         <MenuItem.Icon>
                             <vs:Image Source="KnownMonikers.Restart" />
                         </MenuItem.Icon>
+                        <MenuItem Header="Reboot _device" Command="{Binding RebootCommand}" />
+                        <Separator />
                         <MenuItem Header="Reboot _CLR" Command="{Binding RebootClrCommand}" />
                         <MenuItem Header="Reboot to _nanoBooter" Command="{Binding RebootNanoBooterCommand}" />
                         <MenuItem Header="Reboot to _bootloader" Command="{Binding RebootBootloaderCommand}" />
+                        <MenuItem Header="Reboot to _MCUboot" Command="{Binding RebootMcubootCommand}" />
                     </MenuItem>
                     <MenuItem Header="C_apabilities" Command="{Binding CapabilitiesCommand}">
                         <MenuItem.Icon>

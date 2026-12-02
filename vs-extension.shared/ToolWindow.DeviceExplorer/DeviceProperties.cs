@@ -24,6 +24,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         private const string DeviceCategory = "Device";
         private const string FirmwareCategory = "Firmware";
         private const string BooterCategory = "Booter";
+        private const string McubootCategory = "MCUboot";
         private const string CapabilitiesCategory = "Capabilities";
         private const string MemoryCategory = "Memory";
         private const string AssembliesCategory = "Native assemblies";
@@ -122,9 +123,18 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                 properties
                     .Add(BooterCategory, "nanoBooter", device.HasNanoBooter ? VersionOrNull(device.BooterVersion) ?? "Yes" : "No")
                     .Add(BooterCategory, "Proprietary bootloader", device.HasProprietaryBooter ? "Yes" : "No")
-                    .Add(BooterCategory, "MCUboot", device.HasMCUboot ? "Yes" : "No");
+                    .Add(BooterCategory, "MCUboot", device.HasMCUboot || device.IsMcubootSmp ? "Yes" : "No");
 
-                AddCapabilities(properties, DeviceOperations.GetCachedCapabilitiesData(device));
+                AddMcuboot(properties, device);
+
+                if (device.IsMcubootSmp)
+                {
+                    properties.Add(CapabilitiesCategory, "State", "Running MCUboot SMP", "The device is in MCUboot serial recovery.");
+                }
+                else
+                {
+                    AddCapabilities(properties, DeviceOperations.GetCachedCapabilitiesData(device));
+                }
             }
             catch (Exception ex)
             {
@@ -133,6 +143,36 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             }
 
             return properties;
+        }
+
+        private static void AddMcuboot(PropertyBag properties, NanoDeviceBase device)
+        {
+            var smpInfo = device.McubootSmpInfo?.DeviceInfo;
+
+            properties
+                .Add(McubootCategory, "MCUboot version", smpInfo?.McubootVersion)
+                .Add(McubootCategory, "nanoMCUboot version", smpInfo?.NanoMcubootVersion)
+                .Add(McubootCategory, "CLR version", smpInfo?.ClrVersion, "Version of nanoCLR in the CLR image, as reported by the bootloader.")
+                .Add(McubootCategory, "OEM", smpInfo?.OemInfo);
+
+            if (smpInfo != null)
+            {
+                properties.Add(McubootCategory, "Deployment available", YesNo(smpInfo.DeploymentAvailable));
+            }
+
+            foreach (var slot in DeviceOperations.GetMcubootSlots(device))
+            {
+                properties.Add(
+                    McubootCategory,
+                    $"{slot.Image} {slot.Slot}",
+                    string.IsNullOrEmpty(slot.State) ? slot.Version : $"{slot.Version} ({slot.State})",
+                    $"Version and state of the {slot.Slot} slot of the {slot.Image.ToLowerInvariant()} image.");
+            }
+
+            if (!string.IsNullOrEmpty(device.McubootSmpInfo?.ImageListError))
+            {
+                properties.Add(McubootCategory, "Image list", device.McubootSmpInfo.ImageListError, "Why the image slots couldn't be read.");
+            }
         }
 
         private static void AddCapabilities(PropertyBag properties, DeviceCapabilitiesData data)
@@ -158,7 +198,6 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                     .Add(CapabilitiesCategory, "App domains", YesNo(capabilities.AppDomains))
                     .Add(CapabilitiesCategory, "Exception filters", YesNo(capabilities.ExceptionFilters))
                     .Add(CapabilitiesCategory, "Soft reboot", YesNo(capabilities.SoftReboot))
-                    .Add(CapabilitiesCategory, "Profiling", YesNo(capabilities.Profiling))
                     .Add(CapabilitiesCategory, "Profiling", YesNo(capabilities.Profiling));
             }
 

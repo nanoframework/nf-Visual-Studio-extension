@@ -318,7 +318,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension.AutomaticUpdates
 
                                                     MessageCentre.OutputFirmwareUpdateMessage($"[{deviceDescription}] Rebooting...");
 
-                                                    nanoDevice.DebugEngine.RebootDevice(RebootOptions.NormalReboot);
+                                                    nanoDevice.RebootDevice(RebootOptions.NormalReboot);
                                                 }
                                             }
                                             catch (Exception ex)

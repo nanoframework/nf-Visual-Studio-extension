@@ -32,7 +32,6 @@ namespace nanoFramework.Tools.VisualStudio.Extension
     {
         // Timeout for exclusive access
         private const int ExclusiveAccessTimeout = 3000;
-
         private static readonly object s_messageRecipient = new object();
 
         private static INanoDeviceCommService s_nanoDeviceCommService;
@@ -137,13 +136,23 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                 return false;
             }
 
-            var device = ViewModel.SelectedDevice;
+            NanoDeviceBase device = ViewModel.SelectedDevice;
+
+            if (device.IsMcubootSmp)
+            {
+                // the SMP client only does a normal reboot
+                return rebootOption is null or RebootOptions.NormalReboot;
+            }
 
             return rebootOption switch
             {
                 // the booters don't have a network connection
                 RebootOptions.EnterNanoBooter when IsNetworkDevice(device) => false,
                 RebootOptions.EnterProprietaryBooter when IsNetworkDevice(device) => false,
+                RebootOptions.EnterMcubootSerial when IsNetworkDevice(device) => false,
+
+                // MCUboot serial recovery (SMP), if the target has MCUboot
+                RebootOptions.EnterMcubootSerial => device.HasMCUboot,
 
                 // reboot nanoBooter, if available on target
                 RebootOptions.EnterNanoBooter => device.HasNanoBooter,
@@ -269,7 +278,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             var deviceExplorer = ViewModel;
             var selected = deviceExplorer?.SelectedDevice;
 
-            if (selected is null || GetCachedCapabilitiesData(selected) != null)
+            if (selected is null || selected.IsMcubootSmp || GetCachedCapabilitiesData(selected) != null)
             {
                 return Task.CompletedTask;
             }
@@ -337,18 +346,22 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
                     try
                     {
-                        if (device.Erase(
-                            EraseOptions.Deployment,
-                            progressIndicator,
-                            logProgressIndicator))
+                        // the erase can change the device even if it fails half way: what was read from it isn't valid anymore
+                        deviceExplorer.LastDeviceConnectedHash = 0;
+                        InvalidateCapabilities(device);
+
+                        bool erased = device.HasMCUboot
+                            ? EraseMcubootDeploymentSlots(device, description)
+                            : device.Erase(
+                                EraseOptions.Deployment,
+                                progressIndicator,
+                                logProgressIndicator);
+
+                        if (erased)
                         {
                             Report($"{description} deployment area erased.");
 
                             telemetry.Complete(TelemetryOperation.ResultOk);
-
-                            // reset the hash for the connected device so the deployment information can be refreshed, if and when requested
-                            deviceExplorer.LastDeviceConnectedHash = 0;
-                            InvalidateCapabilities(device);
                         }
                         else
                         {
@@ -370,6 +383,70 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                 });
         }
 
+        private const uint McubootDeploymentImageIndex = 1;
+
+        private static bool EraseMcubootDeploymentSlots(NanoDeviceBase device, string description)
+        {
+            bool success = true;
+
+            // the firmware doesn't stop the CLR while erasing: pause it so it doesn't run over erased flash
+            bool clrRunning = device.DebugEngine.IsConnectedTonanoCLR;
+
+            if (clrRunning && !device.DebugEngine.PauseExecution())
+            {
+                // erasing under a running CLR crashes it
+                Report($"Couldn't pause the execution on {description}, the deployment slots weren't erased.", isWarning: true);
+
+                return false;
+            }
+
+            try
+            {
+                success = EraseMcubootSlots(device, description);
+            }
+            finally
+            {
+                // restart the CLR, the device re-enumerates after this
+                if (clrRunning && !device.RebootDevice(RebootOptions.ClrOnly))
+                {
+                    // the slots are erased, only the restart failed
+                    Report($"Couldn't restart the CLR on {description}, reboot the device.", isWarning: true);
+                }
+            }
+
+            return success;
+        }
+
+        private static bool EraseMcubootSlots(NanoDeviceBase device, string description)
+        {
+            bool success = true;
+
+            foreach (var slot in new[] { MonitorImageSlot.Secondary, MonitorImageSlot.Primary })
+            {
+                var (errorCode, erased) = device.DebugEngine.EraseImage(McubootDeploymentImageIndex, (uint)slot);
+
+                if (!erased)
+                {
+                    string reason = errorCode switch
+                    {
+                        MonitorImageErrorCode.NoReply => "the device didn't reply",
+                        MonitorImageErrorCode.NotAcknowledged => "the device didn't acknowledge the request",
+                        MonitorImageErrorCode.BadArgument => "the device doesn't have this slot",
+                        MonitorImageErrorCode.FlashOpen => "the flash area couldn't be opened",
+                        MonitorImageErrorCode.Erase => "the flash erase failed",
+                        MonitorImageErrorCode.Busy => "the device is busy",
+                        _ => errorCode.ToString(),
+                    };
+
+                    Report($"Error erasing the {slot.ToString().ToLowerInvariant()} deployment slot of {description}: {reason}.", isWarning: true);
+
+                    success = false;
+                }
+            }
+
+            return success;
+        }
+
         /// <summary>
         /// Reboots the selected device.
         /// </summary>
@@ -384,8 +461,11 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                 connect: false,
                 (device, description, telemetry) =>
                 {
+                    // a device running the MCUboot SMP client doesn't speak Wire Protocol: no connection, and it only reboots normally
+                    bool isSmp = device.IsMcubootSmp;
+
                     // connect to the device
-                    if (!NetworkDeviceAuthentication.Run(device, () => device.DebugEngine.Connect(false, true)))
+                    if (!isSmp && !NetworkDeviceAuthentication.Run(device, () => device.DebugEngine.Connect(false, true)))
                     {
                         // reset property to force that device capabilities are retrieved on next connection
                         deviceExplorer.LastDeviceConnectedHash = 0;
@@ -405,11 +485,43 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
                         // the default reboot option is the expected one for the current state of the device
                         var option = rebootOption
-                            ?? (device.DebugEngine.IsConnectedTonanoCLR ? RebootOptions.ClrOnly : RebootOptions.NormalReboot);
+                            ?? (!isSmp && device.DebugEngine.IsConnectedTonanoCLR ? RebootOptions.ClrOnly : RebootOptions.NormalReboot);
 
                         MessageCentre.OutputMessage($"Sending reboot command to {description}.");
 
-                        device.DebugEngine.RebootDevice(option);
+                        var rebootLog = new Progress<string>(MessageCentre.InternalErrorWriteLine);
+
+                        bool rebooted = device.RebootDevice(option, rebootLog);
+
+                        if (isSmp)
+                        {
+                            if (!rebooted)
+                            {
+                                telemetry.Complete(TelemetryOperation.ResultFailed);
+
+                                Report($"Error sending reboot command to {description}.", isWarning: true);
+
+                                return Task.CompletedTask;
+                            }
+
+                            // it boots the firmware, it will show up as a different device, some need a rescan for that
+                            Report($"{description} is rebooting. Rescan the devices if it doesn't show up again.");
+                        }
+
+                        if (option == RebootOptions.EnterMcubootSerial)
+                        {
+                            if (!rebooted)
+                            {
+                                telemetry.Complete(TelemetryOperation.ResultFailed);
+
+                                Report($"{description} didn't enter MCUboot serial recovery. The target needs MCUboot and support to soft reboot.", isWarning: true);
+
+                                return Task.CompletedTask;
+                            }
+
+                            // it will show up again as an MCUboot SMP device, some need a rescan for that
+                            Report($"{description} is rebooting into MCUboot serial recovery. It will show up as an MCUboot device, rescan the devices if it doesn't.");
+                        }
 
                         telemetry
                             .SetProperty("reboot_type", option)
@@ -1178,6 +1290,8 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                 Add("Booter", DescribeBooter(device));
                 Add("nanoBooter version", device.HasNanoBooter ? KnownVersion(device.BooterVersion) : null);
                 Add("Serial number", device.SerialNumber);
+
+                AddMcubootDetails(device, Add);
             }
             catch (Exception ex)
             {
@@ -1230,6 +1344,85 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             }
 
             return text.ToString();
+        }
+
+        /// <summary>
+        /// <see langword="true"/> if <paramref name="device"/> was found running the MCUboot SMP client: it can't be connected with the wire protocol.
+        /// </summary>
+        public static bool IsMcubootSmp(NanoDeviceBase device) => device?.IsMcubootSmp == true;
+
+        private static void AddMcubootDetails(NanoDeviceBase device, Action<string, string> add)
+        {
+            var smpDeviceInfo = device.McubootSmpInfo?.DeviceInfo;
+
+            if (smpDeviceInfo != null)
+            {
+                add("MCUboot", smpDeviceInfo.McubootVersion);
+                add("nanoMCUboot", smpDeviceInfo.NanoMcubootVersion);
+                add("CLR version", smpDeviceInfo.ClrVersion);
+                add("OEM", smpDeviceInfo.OemInfo);
+                add("Deployment available", smpDeviceInfo.DeploymentAvailable ? "Yes" : "No");
+            }
+
+            foreach (var slot in GetMcubootSlots(device))
+            {
+                add($"{slot.Image} {slot.Slot}", string.IsNullOrEmpty(slot.State) ? slot.Version : $"{slot.Version} ({slot.State})");
+            }
+
+            if (!string.IsNullOrEmpty(device.McubootSmpInfo?.ImageListError))
+            {
+                add("Image list", device.McubootSmpInfo.ImageListError);
+            }
+        }
+
+        /// <summary>
+        /// The state of the MCUboot image slots of <paramref name="device"/>.
+        /// Devices found by SMP report it on discovery, for the other ones it's the data read by the last capabilities query.
+        /// </summary>
+        internal static IReadOnlyList<McubootSlotInfo> GetMcubootSlots(NanoDeviceBase device)
+        {
+            var slots = new List<McubootSlotInfo>();
+
+            if (device is null)
+            {
+                return slots;
+            }
+
+            if (device.IsMcubootSmp)
+            {
+                foreach (var image in device.McubootSmpInfo?.Images ?? new List<nanoFramework.Tools.Debugger.Mcumgr.McumgrImageInfo>())
+                {
+                    var flags = new List<string>();
+
+                    if (image.Active) flags.Add("active");
+                    if (image.Confirmed) flags.Add("confirmed");
+                    if (image.Pending) flags.Add("pending");
+                    if (image.Permanent) flags.Add("permanent");
+                    if (image.Bootable) flags.Add("bootable");
+
+                    slots.Add(new McubootSlotInfo(image.Image, image.Slot, image.Version, string.Join(", ", flags)));
+                }
+            }
+            else if (GetCachedCapabilitiesData(device)?.ImageInfo is { } entries)
+            {
+                foreach (var entry in entries)
+                {
+                    var flags = new List<string>();
+                    var state = (MonitorImageStateFlags)entry.Flags;
+
+                    if (state.HasFlag(MonitorImageStateFlags.Active)) flags.Add("active");
+                    if (state.HasFlag(MonitorImageStateFlags.Confirmed)) flags.Add("confirmed");
+                    if (state.HasFlag(MonitorImageStateFlags.Pending)) flags.Add("pending");
+
+                    var version = entry.ValidHeader == 0
+                        ? "empty"
+                        : $"{entry.Version.MajorVersion}.{entry.Version.MinorVersion}.{entry.Version.RevisionNumber}" + (entry.Version.BuildNumber > 0 ? $"+{entry.Version.BuildNumber}" : string.Empty);
+
+                    slots.Add(new McubootSlotInfo(entry.ImageIndex, entry.SlotIndex, version, string.Join(", ", flags)));
+                }
+            }
+
+            return slots;
         }
 
         // versions are 0.0 until the device is queried
@@ -1304,13 +1497,13 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                     }
 
                     // check if debugger engine exists
-                    if (device.DebugEngine == null)
+                    if (device.DebugEngine == null && !device.IsMcubootSmp)
                     {
                         device.CreateDebugEngine();
                     }
 
                     // connect to the device
-                    if (connect && !NetworkDeviceAuthentication.Run(device, () => device.DebugEngine.Connect()))
+                    if (connect && !device.IsMcubootSmp && !NetworkDeviceAuthentication.Run(device, () => device.DebugEngine.Connect()))
                     {
                         if (!quiet)
                         {
@@ -1369,6 +1562,9 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                     // load view model property for system
                     deviceExplorer.DeviceSystemInfo = new StringBuilder(deviceInfo?.ToString() ?? "Empty");
 
+                    // MCUboot devices report the state of their image slots
+                    List<Commands.Monitor_ImageInfo.Entry> imageInfo = device.HasMCUboot ? device.DebugEngine.GetImageInfo() : null;
+
                     // the same data, for the Properties window
                     StoreCapabilities(new DeviceCapabilitiesData(
                         device,
@@ -1379,7 +1575,8 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                         deploymentMap,
                         device.DebugEngine.Capabilities,
                         null,
-                        deviceInfo.ToString()));
+                        deviceInfo.ToString(),
+                        imageInfo));
                 }
                 else
                 {
@@ -1611,7 +1808,8 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             List<Commands.Monitor_DeploymentMap.DeploymentData> deploymentMap,
             CLRCapabilities capabilities,
             string targetInfo,
-            string text)
+            string text,
+            List<Commands.Monitor_ImageInfo.Entry> imageInfo = null)
         {
             Device = device;
             ConnectionSource = connectionSource;
@@ -1622,7 +1820,13 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             Capabilities = capabilities;
             TargetInfo = targetInfo;
             Text = text;
+            ImageInfo = imageInfo;
         }
+
+        /// <summary>
+        /// The state of the MCUboot image slots, <see langword="null"/> if the device doesn't use MCUboot.
+        /// </summary>
+        public List<Commands.Monitor_ImageInfo.Entry> ImageInfo { get; }
 
         public NanoDeviceBase Device { get; }
 
@@ -1644,5 +1848,28 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         /// The capabilities as text, as they are output.
         /// </summary>
         public string Text { get; }
+    }
+
+    /// <summary>
+    /// The state of an image slot of a device that uses MCUboot.
+    /// </summary>
+    internal sealed class McubootSlotInfo
+    {
+        public McubootSlotInfo(int image, int slot, string version, string state)
+        {
+            // image 0 is the nanoCLR, 1 is the deployment
+            Image = image == 0 ? "CLR" : image == 1 ? "Deployment" : $"Image {image}";
+            Slot = slot == 0 ? "primary" : slot == 1 ? "secondary" : $"slot {slot}";
+            Version = string.IsNullOrEmpty(version) ? "unknown" : version;
+            State = state;
+        }
+
+        public string Image { get; }
+
+        public string Slot { get; }
+
+        public string Version { get; }
+
+        public string State { get; }
     }
 }

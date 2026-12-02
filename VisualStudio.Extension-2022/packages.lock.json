@@ -309,11 +309,12 @@
       },
       "nanoFramework.Tools.Debugger.Net": {
         "type": "Direct",
-        "requested": "[3.0.0-preview.35, )",
-        "resolved": "3.0.0-preview.35",
-        "contentHash": "jbX4+mttn/Yb4rhQQWaRBfUwO0Rq1q3Lvnn4Argjd1XLd6T/BxFqMhW89tRHc8lXJ/wpcgXidjf4bYeGoZmdKQ==",
+        "requested": "[3.0.0-preview.41, )",
+        "resolved": "3.0.0-preview.41",
+        "contentHash": "EXqVNN7FSGk3/GNRd28AkbhwGkvdlmZU12PPiHrp9I0Jp110Pcl4Jwlxf8FplkWg43woV3cH/50qx6hT6IJ2fQ==",
         "dependencies": {
-          "System.IO.Ports": "8.0.0"
+          "System.Formats.Cbor": "11.0.0",
+          "System.IO.Ports": "11.0.0"
         }
       },
       "nanoFramework.Tools.MetadataProcessor.MsBuildTask": {
@@ -435,6 +436,11 @@
         "dependencies": {
           "System.Threading.Tasks.Extensions": "4.6.3"
         }
+      },
+      "Microsoft.Bcl.HashCode": {
+        "type": "Transitive",
+        "resolved": "6.0.0",
+        "contentHash": "GI4jcoi6eC9ZhNOQylIBaWOQjyGaR8T6N3tC1u8p3EXfndLCVNNWa+Zp+ocjvvS3kNBN09Zma2HXL0ezO0dRfw=="
       },
       "Microsoft.Build": {
         "type": "Transitive",
@@ -1983,6 +1989,18 @@
           "System.ValueTuple": "4.5.0"
         }
       },
+      "System.Formats.Cbor": {
+        "type": "Transitive",
+        "resolved": "11.0.0",
+        "contentHash": "2ULEPU67LRt4YVwBnCk1OhjsJspIBzg1JlDkN2hnZm9im3fC9bSbVQorLraOIcLMlA6/8eWQG1fjTpurHkIFZw==",
+        "dependencies": {
+          "Microsoft.Bcl.HashCode": "6.0.0",
+          "System.Buffers": "4.6.1",
+          "System.Memory": "4.6.3",
+          "System.Runtime.CompilerServices.Unsafe": "6.1.2",
+          "System.ValueTuple": "4.6.2"
+        }
+      },
       "System.IO.FileSystem.AccessControl": {
         "type": "Transitive",
         "resolved": "5.0.0",
@@ -2004,8 +2022,8 @@
       },
       "System.IO.Ports": {
         "type": "Transitive",
-        "resolved": "8.0.0",
-        "contentHash": "MaiPbx2/QXZc62gm/DrajRrGPG1lU4m08GWMoWiymPYM+ba4kfACp2PbiYpqJ4QiFGhHD00zX3RoVDTucjWe9g=="
+        "resolved": "11.0.0",
+        "contentHash": "r6Zd/Hlh8w3zM9Mwtc+r96B5lVHXcLTWXS1fiEn16R4jMzRwdz+b43o7MhafZkXZTPVjlMGxqEYo27SZY94dbw=="
       },
       "System.Management": {
         "type": "Transitive",
@@ -2155,8 +2173,8 @@
       },
       "System.ValueTuple": {
         "type": "Transitive",
-        "resolved": "4.6.1",
-        "contentHash": "+RJT4qaekpZ7DDLhf+LTjq+E48jieKiY9ulJ+BoxKmZblIJfIJT8Ufcaa/clQqnYvWs8jugfGSMu8ylS0caG0w=="
+        "resolved": "4.6.2",
+        "contentHash": "yQgmjfFximrNm9LIV3mL6T5MzjeC+epeE5rl4hXxAlYmxby7RM1dPSkIKXk9HNkl6G54h2JHOmLD46+Pey+IRg=="
       },
       "VSLangProj": {
         "type": "Transitive",
