@@ -619,8 +619,8 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                         return;
                     }
 
-                    // the progress messages are cleared while the user is editing, the operation still runs to keep the device connected
-                    MessageCentre.StopProgressMessage();
+                    // the operation still runs while the user is editing, to keep the device connected
+                    MessageCentre.UpdateProgressMessage($"Editing the network configuration of {description}...");
                     SetOperationText(null);
 
                     await editConfiguration(configuration);
@@ -669,7 +669,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                 // deletes first, from the last slot, so the slots of the ones still to delete don't change
                 foreach (var profile in profilesToDelete.OrderByDescending(p => p.Slot))
                 {
-                    MessageCentre.StartProgressMessage($"Deleting Wi-Fi profile {profile.SlotText} from {description}...");
+                    MessageCentre.UpdateProgressMessage($"Deleting Wi-Fi profile {profile.SlotText} from {description}...");
 
                     // a profile that the network interface was using can be deleted: the user chose to
                     var operation = device.DebugEngine.DeleteConfigurationBlock(
@@ -713,7 +713,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
                 foreach (var profile in profilesToSave)
                 {
-                    MessageCentre.StartProgressMessage($"Uploading Wi-Fi profile {profile.SlotText} to {description}...");
+                    MessageCentre.UpdateProgressMessage($"Uploading Wi-Fi profile {profile.SlotText} to {description}...");
 
                     // passwords can't be read back: an empty one keeps the password stored in the device
                     var operation = device.DebugEngine.ReplaceConfigurationBlock(
@@ -739,7 +739,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
                 foreach (var profile in profilesToAdd)
                 {
-                    MessageCentre.StartProgressMessage($"Adding Wi-Fi profile {profile.Title} to {description}...");
+                    MessageCentre.UpdateProgressMessage($"Adding Wi-Fi profile {profile.Title} to {description}...");
 
                     var operation = device.DebugEngine.AddConfigurationBlock(profile.ToModel());
 
@@ -761,7 +761,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                 // is there a CA certificate bundle to upload, or to delete?
                 if (configuration.RootCaToSave != null)
                 {
-                    MessageCentre.StartProgressMessage($"Uploading Root CA file to {description}...");
+                    MessageCentre.UpdateProgressMessage($"Uploading Root CA file to {description}...");
 
                     var operation = configuration.RootCaToSave.CertificateSize > 0
                         ? device.DebugEngine.StoreRootCaBundle(configuration.RootCaToSave.Certificate)
@@ -783,7 +783,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                 // is there a device certificate to upload, or to delete?
                 if (configuration.DeviceCertificateToSave != null)
                 {
-                    MessageCentre.StartProgressMessage($"Uploading device certificate file to {description}...");
+                    MessageCentre.UpdateProgressMessage($"Uploading device certificate file to {description}...");
 
                     var operation = configuration.DeviceCertificateToSave.CertificateSize > 0
                         ? device.DebugEngine.StoreDeviceCertificate(configuration.DeviceCertificateToSave.Certificate)
@@ -890,16 +890,20 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             // the rescan is enabled again when the device enumeration completes
             SetEnumerating(true);
 
+            // the search starts first: the enumeration can complete before the scan call returns
+            MessageCentre.StartDeviceSearch();
+
             try
             {
                 s_nanoDeviceCommService.DebugClient.ReScanDevices();
-
-                MessageCentre.StartProgressMessage(MessageCentre.MessageStartSearchingDevices);
             }
             catch (Exception ex)
             {
                 // empty on purpose, exceptions can happen during rescan
                 ExtensionTelemetry.TrackException(ex, "deviceexplorer.rescan");
+
+                // no enumeration will complete
+                MessageCentre.StopDeviceSearch();
 
                 // OK to enable rescan here, in case an exception occurs
                 SetEnumerating(false);
@@ -933,9 +937,21 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                 // rescan is enabled again when the device enumeration completes
                 SetEnumerating(true);
 
-                s_nanoDeviceCommService.DebugClient.StartDeviceWatchers();
+                // the search starts first: the enumeration can complete before the call returns
+                MessageCentre.StartDeviceSearch();
 
-                MessageCentre.StartProgressMessage(MessageCentre.MessageStartSearchingDevices);
+                try
+                {
+                    s_nanoDeviceCommService.DebugClient.StartDeviceWatchers();
+                }
+                catch
+                {
+                    // no enumeration will complete
+                    MessageCentre.StopDeviceSearch();
+                    SetEnumerating(false);
+
+                    throw;
+                }
             }
             else
             {
@@ -943,6 +959,9 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
                 // not searching anymore, even if stopping the watchers takes a while
                 SetEnumerating(false);
+
+                // a search in progress will never complete
+                MessageCentre.StopDeviceSearch();
 
                 s_nanoDeviceCommService.DebugClient.StopDeviceWatchers();
 
@@ -1057,8 +1076,6 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             }
             finally
             {
-                MessageCentre.StopProgressMessage();
-
                 EndOperation();
             }
         }
@@ -1239,9 +1256,6 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             }
             finally
             {
-                // clear status bar
-                MessageCentre.StopProgressMessage();
-
                 Interlocked.Decrement(ref s_runningVirtualDeviceOperations);
                 EndOperation();
             }
@@ -1527,9 +1541,6 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
                     exclusiveAccess?.Dispose();
 
-                    // clear status bar
-                    MessageCentre.StopProgressMessage();
-
                     EndOperation();
                 }
             });
@@ -1762,6 +1773,9 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
         private static void EndOperation()
         {
+            // pairs with the progress message started by BeginOperation
+            MessageCentre.StopProgressMessage();
+
             if (Interlocked.Decrement(ref s_runningOperations) == 0)
             {
                 Volatile.Write(ref s_operationText, null);

@@ -47,14 +47,26 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
                     // create composite client with all ports
                     // OK to start device watchers, if setting is enabled
+                    bool watchersEnabled = !NanoSettings.DeviceWatchersDisabled;
+
+                    if (watchersEnabled)
+                    {
+                        // output progress message, before the watchers start: the enumeration can complete before the creation returns
+                        MessageCentre.StartDeviceSearch();
+                    }
+
                     _debugClient = PortBase.CreateInstanceForComposite(
                         ports,
-                        !NanoSettings.DeviceWatchersDisabled);
+                        watchersEnabled);
 
-                    if (!NanoSettings.DeviceWatchersDisabled)
+                    // the search ends when the enumeration completes, even if the Device Explorer was never opened to listen to it
+                    _debugClient.DeviceEnumerationCompleted += (sender, e) => MessageCentre.StopDeviceSearch();
+
+                    if (watchersEnabled
+                        && _debugClient.IsDevicesEnumerationComplete)
                     {
-                        // output progress message
-                        MessageCentre.StartProgressMessage(MessageCentre.MessageStartSearchingDevices);
+                        // completed before the handler was attached
+                        MessageCentre.StopDeviceSearch();
                     }
                 }
 

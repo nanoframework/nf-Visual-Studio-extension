@@ -312,98 +312,102 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                 bool fSucceeded = false;
 
                 MessageCentre.StartProgressMessage(Resources.ResourceStrings.Rebooting);
-
-                // nothing special for a network device: when the device is rebooted, the engine closes the connection and
-                // connects again (authenticating) by itself, which is what the retry loop below relies on to find it back
-
-                for (int retry = 0; retry < maxOperationRetries; retry++)
+                try
                 {
-                    if (AttachToEngine() != null)
+
+                    // nothing special for a network device: when the device is rebooted, the engine closes the connection and
+                    // connects again (authenticating) by itself, which is what the retry loop below relies on to find it back
+
+                    for (int retry = 0; retry < maxOperationRetries; retry++)
                     {
-                        Thread.Yield();
-
-                        if (_engine.IsConnectedTonanoCLR)
+                        if (AttachToEngine() != null)
                         {
-                            currentExecutionMode = _engine.GetExecutionMode();
+                            Thread.Yield();
 
-                            if (currentExecutionMode.IsDeviceInInitializeState())
+                            if (_engine.IsConnectedTonanoCLR)
                             {
-                                MessageCentre.InternalErrorWriteLine("Device is running the CLR in initialized state");
+                                currentExecutionMode = _engine.GetExecutionMode();
 
-                                // check to see if the device has type resolution failed flag set
-                                if (currentExecutionMode.IsDeviceStoppedOnTypeResolutionFailed())
+                                if (currentExecutionMode.IsDeviceInInitializeState())
                                 {
-                                    MessageCentre.DebugMessage("******************************************************************************");
-                                    MessageCentre.DebugMessage("** Error: Device stopped after type resolution failure.                     **");
-                                    MessageCentre.DebugMessage("** Check in each assembly which assemblies are referenced and their version **");
-                                    MessageCentre.DebugMessage("******************************************************************************");
+                                    MessageCentre.InternalErrorWriteLine("Device is running the CLR in initialized state");
 
-#pragma warning disable S112 // General exceptions should never be thrown
-                                    throw new Exception("Device stopped after type resolution failure. Can't start execution.");
-#pragma warning restore S112 // OK to use this here, that's the way to exit the debugger process
-                                }
+                                    // check to see if the device has type resolution failed flag set
+                                    if (currentExecutionMode.IsDeviceStoppedOnTypeResolutionFailed())
+                                    {
+                                        MessageCentre.DebugMessage("******************************************************************************");
+                                        MessageCentre.DebugMessage("** Error: Device stopped after type resolution failure.                     **");
+                                        MessageCentre.DebugMessage("** Check in each assembly which assemblies are referenced and their version **");
+                                        MessageCentre.DebugMessage("******************************************************************************");
 
-                                fSucceeded = true;
-                                break;
-                            }
-                            else
-                            {
-                                MessageCentre.InternalErrorWriteLine($"Device is running nanoCLR, requesting a restart and pause of debugger ({retry + 1}/{maxOperationRetries}).");
+    #pragma warning disable S112 // General exceptions should never be thrown
+                                        throw new Exception("Device stopped after type resolution failure. Can't start execution.");
+    #pragma warning restore S112 // OK to use this here, that's the way to exit the debugger process
+                                    }
 
-                                bool rebootSuccessful = Device.RebootDevice(RebootOptions.ClrOnly | RebootOptions.WaitForDebugger);
-
-                                if (rebootSuccessful)
-                                {
-                                    MessageCentre.InternalErrorWriteLine($"nanoCLR restarted successfully.");
+                                    fSucceeded = true;
+                                    break;
                                 }
                                 else
                                 {
-                                    MessageCentre.InternalErrorWriteLine($"Device in unknown state after attempting nanoCLR restart!");
+                                    MessageCentre.InternalErrorWriteLine($"Device is running nanoCLR, requesting a restart and pause of debugger ({retry + 1}/{maxOperationRetries}).");
+
+                                    bool rebootSuccessful = Device.RebootDevice(RebootOptions.ClrOnly | RebootOptions.WaitForDebugger);
+
+                                    if (rebootSuccessful)
+                                    {
+                                        MessageCentre.InternalErrorWriteLine($"nanoCLR restarted successfully.");
+                                    }
+                                    else
+                                    {
+                                        MessageCentre.InternalErrorWriteLine($"Device in unknown state after attempting nanoCLR restart!");
+                                    }
+
+                                    Thread.Yield();
                                 }
-
-                                Thread.Yield();
                             }
-                        }
-                        else if (_engine.IsConnectedTonanoBooter)
-                        {
-                            MessageCentre.InternalErrorWriteLine($"Device is running nanoBooter, requesting to launch nanoCLR ({retry + 1}/{maxOperationRetries}).");
+                            else if (_engine.IsConnectedTonanoBooter)
+                            {
+                                MessageCentre.InternalErrorWriteLine($"Device is running nanoBooter, requesting to launch nanoCLR ({retry + 1}/{maxOperationRetries}).");
 
-                            // this is telling nanoBooter to enter CLR
-                            _engine.ExecuteMemory(0);
+                                // this is telling nanoBooter to enter CLR
+                                _engine.ExecuteMemory(0);
 
-                            // better pause here to allow the reboot to occur
-                            // use a back-off strategy of increasing the wait time to accommodate slower or less responsive targets (such as networked ones)
-                            Thread.Sleep(initDeviceWaitTimeout);
+                                // better pause here to allow the reboot to occur
+                                // use a back-off strategy of increasing the wait time to accommodate slower or less responsive targets (such as networked ones)
+                                Thread.Sleep(initDeviceWaitTimeout);
+                            }
+                            else
+                            {
+                                MessageCentre.InternalErrorWriteLine("*** ERROR: device is in an unknown state ***");
+
+                                // unknown connection source?!
+                                // shouldn't be here, but...
+                                // ...maybe this is caused by a comm timeout because the target is rebooting
+                            }
                         }
                         else
                         {
-                            MessageCentre.InternalErrorWriteLine("*** ERROR: device is in an unknown state ***");
-
-                            // unknown connection source?!
-                            // shouldn't be here, but...
-                            // ...maybe this is caused by a comm timeout because the target is rebooting
+                            // better pause here to allow the reboot to occur
+                            // use a back-off strategy of increasing the wait time to accommodate slower or less responsive targets (such as networked ones)
+                            Thread.Sleep(initDeviceWaitTimeout * (retry + 1));
                         }
+
+                        Thread.Sleep(500);
                     }
-                    else
+
+                    if (!ShuttingDown && !fSucceeded)
                     {
-                        // better pause here to allow the reboot to occur
-                        // use a back-off strategy of increasing the wait time to accommodate slower or less responsive targets (such as networked ones)
-                        Thread.Sleep(initDeviceWaitTimeout * (retry + 1));
+                        MessageCentre.InternalErrorWriteLine("*** ERROR: all attempts to initialize the device state have failed! ***");
+
+                        throw new Exception(Resources.ResourceStrings.CouldNotReconnect);
                     }
-
-                    Thread.Sleep(500);
                 }
-
-                if (!ShuttingDown && !fSucceeded)
+                finally
                 {
-                    MessageCentre.InternalErrorWriteLine("*** ERROR: all attempts to initialize the device state have failed! ***");
-
                     MessageCentre.StopProgressMessage();
-                    throw new Exception(Resources.ResourceStrings.CouldNotReconnect);
                 }
             }
-
-            MessageCentre.StopProgressMessage(Resources.ResourceStrings.TargetInitializeSuccess);
         }
 
         public Engine AttachToEngine()
@@ -510,8 +514,6 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                 {
                     // the token was asked for and it's still wrong, or the user cancelled: trying again only counts against the 3 failures of the device
                     DetachFromEngine();
-
-                    MessageCentre.StopProgressMessage();
 
                     throw;
                 }
@@ -809,9 +811,21 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                             .SetProperties(ExtensionTelemetry.DeviceProperties(Device))
                             .SetProperty("launch", fLaunch);
 
+                        // on while the CLR is starting, off on every way out: started or failed (the debugger session can last for hours)
                         MessageCentre.StartProgressMessage(Resources.ResourceStrings.DebuggingStarting);
 
-                        StartClr();
+                        bool clrStarted = false;
+
+                        try
+                        {
+                            StartClr();
+
+                            clrStarted = true;
+                        }
+                        finally
+                        {
+                            MessageCentre.StopProgressMessage(clrStarted ? Resources.ResourceStrings.TargetInitializeSuccess : null);
+                        }
 
                         telemetry.SetProperty("clr_started", true);
 
@@ -827,8 +841,6 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                     catch (Exception ex)
                     {
                         telemetry.Fail(ex, "debug.session");
-
-                        MessageCentre.StopProgressMessage();
 
                         ICorDebugProcess.Terminate(0);
                         MessageCentre.DebugMessage(string.Format(Resources.ResourceStrings.DebuggerThreadTerminated, ex.Message));

@@ -102,9 +102,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
                         if (!NanoSettings.DeviceWatchersDisabled)
                         {
-                            _nanoDeviceCommService.DebugClient.ReScanDevices();
-
-                            MessageCentre.StartProgressMessage(MessageCentre.MessageStartSearchingDevices);
+                            RescanDevices();
                         }
                     }
                     finally
@@ -448,9 +446,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                             MessageCentre.OutputVirtualDeviceMessage("");
 
                             // rescan devices
-                            _nanoDeviceCommService.DebugClient.ReScanDevices();
-
-                            MessageCentre.StartProgressMessage(MessageCentre.MessageStartSearchingDevices);
+                            RescanDevices();
                         }
                         catch
                         {
@@ -702,9 +698,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                     && !_nanoClrProcess.HasExited
                     && rescanDevices)
                 {
-                    _nanoDeviceCommService.DebugClient.ReScanDevices();
-
-                    MessageCentre.StartProgressMessage(MessageCentre.MessageStartSearchingDevices);
+                    RescanDevices();
                 }
             }
 
@@ -742,6 +736,24 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             }
 
             return null;
+        }
+
+        // the search progress starts before the scan: the enumeration can complete before the call returns
+        private void RescanDevices()
+        {
+            MessageCentre.StartDeviceSearch();
+
+            try
+            {
+                _nanoDeviceCommService.DebugClient.ReScanDevices();
+            }
+            catch
+            {
+                // no enumeration will complete
+                MessageCentre.StopDeviceSearch();
+
+                throw;
+            }
         }
 
         private void BeginOperation()
