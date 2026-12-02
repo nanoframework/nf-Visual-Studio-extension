@@ -154,7 +154,10 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                       _nanoFrameworkMessagesPane.Clear();
 
                       // a new operation starts, show the pane again
-                      s_activatedPanes.Remove(_nanoFrameworkMessagesPane);
+                      lock (s_activatedPanes)
+                      {
+                          s_activatedPanes.Remove(_nanoFrameworkMessagesPane);
+                      }
                   }
               }).FileAndForget("nanoFramework/vs-extension/MessageCentre/1");
         }
@@ -332,13 +335,35 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         {
             lock (s_progressLock)
             {
-                s_activeOperations++;
-                s_progressText = message;
-                s_progressPercent = null;
-                s_finalText = null;
+                BeginOperationLocked(message);
             }
 
             UpdateProgress();
+        }
+
+        // must be called holding s_progressLock
+        private static void BeginOperationLocked(string message)
+        {
+            s_activeOperations++;
+            s_progressText = message;
+            s_progressPercent = null;
+            s_finalText = null;
+        }
+
+        // must be called holding s_progressLock
+        private static void EndOperationLocked(string message)
+        {
+            if (s_activeOperations > 0)
+            {
+                s_activeOperations--;
+            }
+
+            if (s_activeOperations == 0)
+            {
+                s_progressText = null;
+                s_progressPercent = null;
+                s_finalText = message;
+            }
         }
 
         /// <summary>
@@ -364,15 +389,22 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         {
             bool start;
 
+            // the flag and the operation count change together, so a stop can't land in between
             lock (s_progressLock)
             {
                 start = !s_searchingDevices;
-                s_searchingDevices = true;
+
+                if (start)
+                {
+                    s_searchingDevices = true;
+
+                    BeginOperationLocked(MessageStartSearchingDevices);
+                }
             }
 
             if (start)
             {
-                StartProgressMessage(MessageStartSearchingDevices);
+                UpdateProgress();
             }
         }
 
@@ -386,12 +418,18 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             lock (s_progressLock)
             {
                 stop = s_searchingDevices;
-                s_searchingDevices = false;
+
+                if (stop)
+                {
+                    s_searchingDevices = false;
+
+                    EndOperationLocked(null);
+                }
             }
 
             if (stop)
             {
-                StopProgressMessage();
+                UpdateProgress();
             }
         }
 
@@ -427,17 +465,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         {
             lock (s_progressLock)
             {
-                if (s_activeOperations > 0)
-                {
-                    s_activeOperations--;
-                }
-
-                if (s_activeOperations == 0)
-                {
-                    s_progressText = null;
-                    s_progressPercent = null;
-                    s_finalText = message;
-                }
+                EndOperationLocked(message);
             }
 
             UpdateProgress();
