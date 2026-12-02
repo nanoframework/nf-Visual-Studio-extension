@@ -140,6 +140,8 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             using var exclusiveAccess = GlobalExclusiveDeviceAccess.TryGet(device, ExclusiveAccessTimeout)
                 ?? throw telemetry.CompleteWith("NoExclusiveAccess", new DeploymentException($"Couldn't access the device {device.Description}, it is used by another application!"));
 
+            MessageCentre.StartProgressMessage($"Deploying to {device.Description}...");
+
             try
             {
                 MessageCentre.InternalErrorWriteLine("Starting debug engine on nanoDevice");

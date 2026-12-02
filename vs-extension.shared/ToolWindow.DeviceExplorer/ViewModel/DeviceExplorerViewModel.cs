@@ -187,7 +187,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension.ToolWindow.ViewModel
 
             WeakReferenceMessenger.Default.Send(new NanoDeviceEnumerationCompletedMessage());
 
-            MessageCentre.StopProgressMessage();
+            MessageCentre.StopDeviceSearch();
         }
 
         /// <summary>

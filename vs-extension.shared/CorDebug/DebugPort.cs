@@ -144,23 +144,30 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
             MessageCentre.StartProgressMessage(String.Format(Resources.ResourceStrings.StartDeviceSearch, deviceName, eachSecondRetryMaxCount));
 
-            CorDebugProcess process = InternalGetDeviceProcess(deviceName);
-            if (process != null)
-                return process;
+            CorDebugProcess process = null;
 
-            if (eachSecondRetryMaxCount < 0) eachSecondRetryMaxCount = 0;
-
-            for (int i = 0; i < eachSecondRetryMaxCount && process == null; i++)
+            try
             {
-                System.Threading.Thread.Sleep(1000);
                 process = InternalGetDeviceProcess(deviceName);
-            }
 
-            MessageCentre.StopProgressMessage(String.Format((process == null) 
-                                                                    ? Resources.ResourceStrings.DeviceFound
-                                                                    : Resources.ResourceStrings.DeviceNotFound,
-                                                                  deviceName));
-            return process;            
+                if (eachSecondRetryMaxCount < 0) eachSecondRetryMaxCount = 0;
+
+                for (int i = 0; i < eachSecondRetryMaxCount && process == null; i++)
+                {
+                    System.Threading.Thread.Sleep(1000);
+                    process = InternalGetDeviceProcess(deviceName);
+                }
+
+                return process;
+            }
+            finally
+            {
+                // stops the progress on every exit: found at once, found after retrying, not found or an exception
+                MessageCentre.StopProgressMessage(String.Format((process != null)
+                                                                        ? Resources.ResourceStrings.DeviceFound
+                                                                        : Resources.ResourceStrings.DeviceNotFound,
+                                                                      deviceName));
+            }
         }
         
         public CorDebugProcess GetDeviceProcess(string deviceName)
