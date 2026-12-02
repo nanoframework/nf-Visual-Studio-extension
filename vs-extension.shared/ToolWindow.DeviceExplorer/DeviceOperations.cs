@@ -346,6 +346,10 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
                     try
                     {
+                        // the erase can change the device even if it fails half way: what was read from it isn't valid anymore
+                        deviceExplorer.LastDeviceConnectedHash = 0;
+                        InvalidateCapabilities(device);
+
                         bool erased = device.HasMCUboot
                             ? EraseMcubootDeploymentSlots(device, description)
                             : device.Erase(
@@ -358,10 +362,6 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                             Report($"{description} deployment area erased.");
 
                             telemetry.Complete(TelemetryOperation.ResultOk);
-
-                            // reset the hash for the connected device so the deployment information can be refreshed, if and when requested
-                            deviceExplorer.LastDeviceConnectedHash = 0;
-                            InvalidateCapabilities(device);
                         }
                         else
                         {
@@ -394,7 +394,10 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
             if (clrRunning && !device.DebugEngine.PauseExecution())
             {
-                Report($"Couldn't pause the execution on {description}, erasing anyway.", isWarning: true);
+                // erasing under a running CLR crashes it
+                Report($"Couldn't pause the execution on {description}, the deployment slots weren't erased.", isWarning: true);
+
+                return false;
             }
 
             try
@@ -404,9 +407,10 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             finally
             {
                 // restart the CLR, the device re-enumerates after this
-                if (clrRunning)
+                if (clrRunning && !device.RebootDevice(RebootOptions.ClrOnly))
                 {
-                    device.RebootDevice(RebootOptions.ClrOnly);
+                    // the slots are erased, only the restart failed
+                    Report($"Couldn't restart the CLR on {description}, reboot the device.", isWarning: true);
                 }
             }
 
