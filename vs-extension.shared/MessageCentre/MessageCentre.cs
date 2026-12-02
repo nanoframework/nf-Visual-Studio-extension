@@ -304,7 +304,9 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                 message = "[no message string provided to Message()" + new StackTrace().ToString();
             }
 
+#pragma warning disable VSTHRD010 // OutputStringThreadSafe is safe to call from any thread
             pane.OutputStringThreadSafe(message);
+#pragma warning restore VSTHRD010
 
             if (activatePane)
             {
@@ -491,32 +493,36 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         // the status bar follows the state above, whatever the order the UI thread gets the updates in
         private static void UpdateProgress()
         {
-            ThreadHelper.JoinableTaskFactory.RunAsync(async () =>
-              {
-                  await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            ThreadHelper.JoinableTaskFactory.RunAsync(UpdateProgressOnMainThreadAsync)
+                .FileAndForget("nanoFramework/vs-extension/MessageCentre/3");
+        }
 
-                  bool active;
-                  string text;
-                  uint? percent;
-                  string finalText;
+        // switching to the UI thread first keeps the main thread requirement from leaking to the callers
+        private static async System.Threading.Tasks.Task UpdateProgressOnMainThreadAsync()
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
 
-                  lock (s_progressLock)
-                  {
-                      active = s_activeOperations > 0;
-                      text = s_progressText;
-                      percent = s_progressPercent;
-                      finalText = s_finalText;
-                  }
+            bool active;
+            string text;
+            uint? percent;
+            string finalText;
 
-                  if (active)
-                  {
-                      ShowProgress(text, percent);
-                  }
-                  else
-                  {
-                      HideProgress(finalText);
-                  }
-              }).FileAndForget("nanoFramework/vs-extension/MessageCentre/3");
+            lock (s_progressLock)
+            {
+                active = s_activeOperations > 0;
+                text = s_progressText;
+                percent = s_progressPercent;
+                finalText = s_finalText;
+            }
+
+            if (active)
+            {
+                ShowProgress(text, percent);
+            }
+            else
+            {
+                HideProgress(finalText);
+            }
         }
 
         private static void ShowProgress(string text, uint? percent)

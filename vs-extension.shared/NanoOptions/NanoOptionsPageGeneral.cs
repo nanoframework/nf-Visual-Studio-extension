@@ -106,6 +106,8 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
         protected override void OnSettingsSaved()
         {
+            ThreadHelper.ThrowIfNotOnUIThread();
+
             // the device watchers use the new list from now on
             NanoFrameworkPackage.NanoDeviceCommService.DebugClient.PortExclusionList = NanoSettings.GetPortExclusionList();
 
@@ -115,8 +117,6 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             if (_restartNeeded)
             {
                 _restartNeeded = false;
-
-                ThreadHelper.ThrowIfNotOnUIThread();
 
                 VsShellUtilities.ShowMessageBox(
                     ServiceProvider.GlobalProvider,
