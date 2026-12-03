@@ -285,9 +285,9 @@
       },
       "nanoFramework.TestFramework": {
         "type": "Direct",
-        "requested": "[3.0.77, )",
-        "resolved": "3.0.77",
-        "contentHash": "Py5W1oN84KMBmOOHCzdz6pyi3bZTnQu9BoqIx0KGqkhG3V8kGoem/t+BuCM0pMIWAyl2iMP1n2S9624YXmBJZw=="
+        "requested": "[3.0.87, )",
+        "resolved": "3.0.87",
+        "contentHash": "DtvIYdXT7eQ6fDihyOwuv9eXhvcGsAPmX86srsJoFBcj83PuV2DpFfQGPxB5mhzH3UTaXpiGBwtqqOvUe9lpGA=="
       },
       "nanoFramework.Tools.Debugger.Net": {
         "type": "Direct",
@@ -1819,24 +1819,6 @@
         "dependencies": {
           "Microsoft.VisualStudio.Interop": "17.14.40260"
         }
-      },
-      "csharp.assemblyinfotemplate": {
-        "type": "Project"
-      },
-      "csharp.blankapplication-vs2022": {
-        "type": "Project"
-      },
-      "csharp.classlibrary-vs2022": {
-        "type": "Project"
-      },
-      "csharp.classtemplate": {
-        "type": "Project"
-      },
-      "csharp.resourcetemplate": {
-        "type": "Project"
-      },
-      "csharp.testapplication-vs2022": {
-        "type": "Project"
       },
       "nanoFramework.Tools.BuildTasks": {
         "type": "Project",
