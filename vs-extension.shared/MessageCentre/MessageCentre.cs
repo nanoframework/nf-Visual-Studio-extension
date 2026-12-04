@@ -5,7 +5,6 @@
 //
 
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.Text;
 using System.Threading.Tasks;
@@ -35,8 +34,6 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         private static IVsStatusbar _statusBar;
         private static IVsTaskStatusCenterService _taskStatusCenter;
         private static string _paneName;
-
-        private static readonly HashSet<IVsOutputWindowPane> s_activatedPanes = new HashSet<IVsOutputWindowPane>();
 
         private static readonly object s_progressLock = new object();
         private static int s_activeOperations;
@@ -152,12 +149,6 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                   if (_nanoFrameworkMessagesPane != null)
                   {
                       _nanoFrameworkMessagesPane.Clear();
-
-                      // a new operation starts, show the pane again
-                      lock (s_activatedPanes)
-                      {
-                          s_activatedPanes.Remove(_nanoFrameworkMessagesPane);
-                      }
                   }
               }).FileAndForget("nanoFramework/vs-extension/MessageCentre/1");
         }
@@ -310,22 +301,13 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
             if (activatePane)
             {
-                bool firstTime;
+                // bring the pane to the front, so the user sees what was just written
+                ThreadHelper.JoinableTaskFactory.RunAsync(async () =>
+                  {
+                      await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
 
-                lock (s_activatedPanes)
-                {
-                    firstTime = s_activatedPanes.Add(pane);
-                }
-
-                if (firstTime)
-                {
-                    ThreadHelper.JoinableTaskFactory.RunAsync(async () =>
-                      {
-                          await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-
-                          pane.Activate();
-                      }).FileAndForget("nanoFramework/vs-extension/MessageCentre/2");
-                }
+                      pane.Activate();
+                  }).FileAndForget("nanoFramework/vs-extension/MessageCentre/2");
             }
         }
 
