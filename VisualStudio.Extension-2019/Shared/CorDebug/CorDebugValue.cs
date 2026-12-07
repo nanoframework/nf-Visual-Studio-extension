@@ -75,6 +75,29 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             return val;
         }
 
+        public static CorDebugValue CreateValue(
+            RuntimeValue rtv,
+            CorDebugAppDomain appDomain,
+            CorDebugClass declaredEnumClass,
+            CorElementType declaredPrimitive = default(CorElementType))
+        {
+            if (CorDebugValueDeclaredPrimitive.Applies(rtv, declaredPrimitive))
+            {
+                return new CorDebugValueDeclaredPrimitive(rtv, appDomain, declaredPrimitive);
+            }
+
+            if (declaredEnumClass != null
+                && declaredEnumClass.IsEnum
+                && rtv.IsPrimitive
+                && !rtv.IsBoxed
+                && !rtv.IsReference)
+            {
+                return new CorDebugValueObject(rtv, appDomain, declaredEnumClass);
+            }
+
+            return CreateValue(rtv, appDomain);
+        }
+
         public static CorDebugValue[] CreateValues(RuntimeValue[] rtv, CorDebugAppDomain appDomain)
         {
             CorDebugValue[] values = new CorDebugValue[rtv.Length];
@@ -459,6 +482,79 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         }
 
         #endregion
+    }
+
+    public class CorDebugValueDeclaredPrimitive : CorDebugValuePrimitive, ICorDebugValue2
+    {
+        private readonly CorElementType _declaredType;
+
+        public CorDebugValueDeclaredPrimitive(RuntimeValue rtv, CorDebugAppDomain appDomain, CorElementType declaredType)
+            : base(rtv, appDomain)
+        {
+            _declaredType = declaredType;
+        }
+
+        internal static bool Applies(RuntimeValue rtv, CorElementType declaredType)
+        {
+            return declaredType >= CorElementType.ELEMENT_TYPE_BOOLEAN
+                && declaredType <= CorElementType.ELEMENT_TYPE_U4
+                && declaredType != CorElementType.ELEMENT_TYPE_I4
+                && rtv.IsPrimitive
+                && !rtv.IsBoxed
+                && !rtv.IsReference
+                && rtv.CorElementType == CorElementType.ELEMENT_TYPE_I4;
+        }
+
+        protected override CorElementType ElementTypeProtected
+        {
+            get { return _declaredType; }
+        }
+
+        protected override object ValueProtected
+        {
+            get
+            {
+                int value = (int)_rtv.Value;
+
+                switch (_declaredType)
+                {
+                    case CorElementType.ELEMENT_TYPE_BOOLEAN: return value != 0;
+                    case CorElementType.ELEMENT_TYPE_CHAR: return unchecked((char)value);
+                    case CorElementType.ELEMENT_TYPE_I1: return unchecked((sbyte)value);
+                    case CorElementType.ELEMENT_TYPE_U1: return unchecked((byte)value);
+                    case CorElementType.ELEMENT_TYPE_I2: return unchecked((short)value);
+                    case CorElementType.ELEMENT_TYPE_U2: return unchecked((ushort)value);
+                    default: return unchecked((uint)value);
+                }
+            }
+
+            set
+            {
+                _rtv.Value = value is uint u ? unchecked((int)u) : Convert.ToInt32(value);
+            }
+        }
+
+        public override uint Size
+        {
+            get
+            {
+                switch (_declaredType)
+                {
+                    case CorElementType.ELEMENT_TYPE_BOOLEAN:
+                    case CorElementType.ELEMENT_TYPE_I1:
+                    case CorElementType.ELEMENT_TYPE_U1: return 1;
+                    case CorElementType.ELEMENT_TYPE_U4: return 4;
+                    default: return 2;
+                }
+            }
+        }
+
+        int ICorDebugValue2.GetExactType(out ICorDebugType ppType)
+        {
+            ppType = CorDebugTypeParameter.ForPrimitive(_declaredType);
+
+            return COM_HResults.S_OK;
+        }
     }
 
     public class CorDebugValueBoxedObject : CorDebugValue, ICorDebugBoxValue
@@ -888,7 +984,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         #endregion
     }
 
-    public class CorDebugValueObject : CorDebugValue, ICorDebugObjectValue, ICorDebugGenericValue /*, ICorDebugObjectValue2*/
+    public class CorDebugValueObject : CorDebugValue, ICorDebugObjectValue, ICorDebugGenericValue, ICorDebugValue2 /*, ICorDebugObjectValue2*/
     {
         CorDebugClass m_class = null;
         CorDebugValuePrimitive m_valuePrimitive = null;     //for boxed primitives, or enums
@@ -896,11 +992,15 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         bool m_fIsBoxed;
 
         //Object or CLASS, or VALUETYPE
-        public CorDebugValueObject(RuntimeValue rtv, CorDebugAppDomain appDomain) : base(rtv, appDomain)
+        public CorDebugValueObject(RuntimeValue rtv, CorDebugAppDomain appDomain) : this(rtv, appDomain, null)
+        {
+        }
+
+        public CorDebugValueObject(RuntimeValue rtv, CorDebugAppDomain appDomain, CorDebugClass declaredClass) : base(rtv, appDomain)
         {
             if (!rtv.IsNull)
             {
-                m_class = CorDebugValue.ClassFromRuntimeValue(rtv, appDomain);
+                m_class = declaredClass ?? CorDebugValue.ClassFromRuntimeValue(rtv, appDomain);
                 m_fIsEnum = m_class.IsEnum;
                 m_fIsBoxed = rtv.IsBoxed;
             }
@@ -1001,6 +1101,14 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
         int ICorDebugObjectValue.GetFieldValue(ICorDebugClass pClass, uint fieldDef, out ICorDebugValue ppValue)
         {
+            // See CorDebug/CLAUDE.md "Enum display".
+            if (m_fIsEnum && !m_fIsBoxed && IsValuePrimitive())
+            {
+                ppValue = m_valuePrimitive;
+
+                return COM_HResults.S_OK;
+            }
+
             //cache fields?
             RuntimeValue rtv = _rtv.GetField(0, nanoCLR_TypeSystem.ClassMemberIndexFromCLRToken(fieldDef, ((CorDebugClass)pClass).Assembly));
 
@@ -1037,7 +1145,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
         int ICorDebugObjectValue.IsValueClass(out int pbIsValueClass)
         {
-            pbIsValueClass = Boolean.BoolToInt(_rtv.IsValueType);
+            pbIsValueClass = Boolean.BoolToInt(m_fIsEnum || _rtv.IsValueType);
 
             return COM_HResults.S_OK;
         }
@@ -1125,6 +1233,25 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         }
 
         #endregion
+
+        #endregion
+
+        #region ICorDebugValue2 Members
+
+        int ICorDebugValue2.GetExactType(out ICorDebugType ppType)
+        {
+            if (m_fIsEnum)
+            {
+                // See CorDebug/CLAUDE.md "Enum display".
+                ppType = CorDebugTypeParameter.ForEnum(m_class);
+            }
+            else
+            {
+                ppType = new CorDebugGenericType(RuntimeValue.CorElementType, _rtv, _appDomain);
+            }
+
+            return COM_HResults.S_OK;
+        }
 
         #endregion
     }

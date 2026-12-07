@@ -7,7 +7,9 @@
 using CorDebugInterop;
 using nanoFramework.Tools.Debugger;
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Runtime.InteropServices;
 using WireProtocol = nanoFramework.Tools.Debugger.WireProtocol;
 
@@ -355,10 +357,127 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             return COM_HResults.E_NOTIMPL;
         }
 
+        // See CorDebug/CLAUDE.md "Frame type parameters".
         int ICorDebugILFrame2.EnumerateTypeParameters(out ICorDebugTypeEnum ppTyParEnum)
         {
             ppTyParEnum = null;
-            return COM_HResults.E_NOTIMPL;
+
+            ICorDebugType[] typeParameters = GetFrameTypeArguments();
+
+            if (typeParameters == null)
+            {
+                return COM_HResults.E_NOTIMPL;
+            }
+
+            ppTyParEnum = new CorDebugEnum(
+                typeParameters,
+                typeof(ICorDebugType),
+                typeof(ICorDebugTypeEnum)) as ICorDebugTypeEnum;
+
+            return COM_HResults.S_OK;
+        }
+
+        // See CorDebug/CLAUDE.md "Generic context".
+        private ICorDebugType[] GetFrameTypeArguments()
+        {
+            try
+            {
+                CorDebugFunction function = Function;
+
+                if (!function.HasSymbols || function.Class.PdbxClass == null)
+                {
+                    return null;
+                }
+
+                int classCount = function.Class.NumGenericParams;
+                int methodCount = (int)function.NumGenericParams;
+
+                if (classCount + methodCount == 0)
+                {
+                    return null;
+                }
+
+                var context = Engine.GetStackGenericContext(_chain.Thread.ID, _depthnanoCLR);
+
+                var arguments = new List<ICorDebugType>();
+
+                if (classCount > 0)
+                {
+                    var declaringType = context?.DeclaringType;
+
+                    if (declaringType != null
+                        && declaringType.TypeDefIndex == function.Class.TypeDef_Index
+                        && declaringType.Arguments?.Count == classCount)
+                    {
+                        foreach (var node in declaringType.Arguments)
+                        {
+                            arguments.Add(CorDebugTypeParameter.FromNode(node, AppDomain));
+                        }
+                    }
+                    else
+                    {
+                        arguments.AddRange(GetTypeArgumentsFromThis(function) ?? new ICorDebugType[classCount]);
+                    }
+                }
+
+                if (methodCount > 0)
+                {
+                    if (context?.MethodArguments?.Count != methodCount)
+                    {
+                        return null;
+                    }
+
+                    foreach (var node in context.MethodArguments)
+                    {
+                        arguments.Add(CorDebugTypeParameter.FromNode(node, AppDomain));
+                    }
+                }
+
+                return arguments.Count == classCount + methodCount && !arguments.Contains(null)
+                    ? arguments.ToArray()
+                    : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        internal ICorDebugType[] GetClassTypeArguments(CorDebugClass cls)
+        {
+            if (Function.Class.PdbxClass != cls.PdbxClass)
+            {
+                return null;
+            }
+
+            return GetFrameTypeArguments()?.Take(cls.NumGenericParams).ToArray();
+        }
+
+        private ICorDebugType[] GetTypeArgumentsFromThis(CorDebugFunction function)
+        {
+            try
+            {
+                if (!function.IsInstance)
+                {
+                    return null;
+                }
+
+                RuntimeValue thisValue = Engine.GetStackFrameValue(_chain.Thread.ID, _depthnanoCLR, Engine.StackValueKind.Argument, 0);
+
+                ICorDebugType[] arguments = CorDebugTypeParameter.FromRuntimeValue(thisValue, AppDomain);
+
+                if (arguments == null
+                    || CorDebugValue.ClassFromRuntimeValue(thisValue, AppDomain)?.PdbxClass != function.Class.PdbxClass)
+                {
+                    return null;
+                }
+
+                return arguments;
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         #endregion

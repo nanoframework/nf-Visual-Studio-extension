@@ -90,7 +90,9 @@ name for exactly this reason.
 
 ## 4. Cross-assembly `ClassFromFullName` ambiguity
 
-`CorDebugAppDomain.ClassFromFullName` has exactly one caller:
+`CorDebugAppDomain.ClassFromFullName` has two callers. The second,
+`CorDebugFunction.GetReturnEnumClass` (§5), resolves a TypeRef name the same way
+and relies on the same fail-closed behaviour. The first is
 `CorDebugTypeParameter.Resolve`'s fallback for `TypeSpecArg.ClassName` (§1),
 reached only *after* a local-token lookup against the owning assembly has
 already failed — i.e. the class is expected to live in a *different* loaded
@@ -101,3 +103,118 @@ Cecil's bare `FullName`). Instead, if more than one loaded assembly declares
 a class with that exact name, the method returns `null` (ambiguous) rather
 than silently returning whichever assembly happened to be enumerated first —
 same fail-closed philosophy as §2.
+
+## 5. Enum display
+
+Goal: Locals/Watch/DataTips show `MyEnum.Member` (or `A | B` for `[Flags]`),
+not the underlying number.
+
+What the device sends: an unboxed enum is a plain primitive heap block, so
+`m_dt` is the underlying type (e.g. `DATATYPE_I4`). For locals, arguments,
+fields and array elements, nanoCLR reads the declared type from the signature
+and, when it is an enum, puts the enum's TypeDef in `m_td`
+(`Debugging_Value_GetStack`/`GetField`/`GetArray` in nf-interpreter).
+`CorDebugValue.CreateValue` sees `CorDebugClass.IsEnum` (from the pdbx) and
+builds a `CorDebugValueObject`.
+
+What VS needs: the stock expression evaluator types the value from
+`ICorDebugValue2.GetExactType`. If that reports a primitive element type it
+never asks for the class and formats a number. So `CorDebugValueObject`
+re-implements `GetExactType` and, for an enum, returns
+`CorDebugTypeParameter.ForEnum(m_class)`: `ELEMENT_TYPE_VALUETYPE` plus the enum
+class. The member names and values are not needed in the PE or the pdbx: VS
+reads them from the real assembly through `CorDebugAssembly.MetaDataImport`
+(which opens the .dll next to the .pdbx). Without that .dll the stand-in
+metadata drops the pdbx, `IsEnum` is false, and values show as numbers.
+
+Companion changes on the same class: `IsValueClass` is true for an enum, and
+`GetFieldValue` on an unboxed enum returns the primitive itself (its only
+instance field is `value__`), not a failed field read on a primitive.
+
+Function evaluation (property getters, method calls in Watch): nanoCLR stores
+the result in the scratch pad as a bare primitive, with no signature to
+recover the enum from, so `m_td` is the primitive's own type. The host knows
+the called function: `CorDebugEval.CallFunction` keeps
+`CorDebugFunction.GetReturnEnumClass()`, which reads the return type from the
+method's CLR signature (`MetaData.Helper.MethodGetReturnValueTypeToken`). A
+TypeDef resolves locally; a TypeRef resolves by name through
+`ClassFromFullName` (§4). The result is created with
+`CorDebugValue.CreateValue(rtv, appDomain, declaredEnumClass)`. Any failure
+falls back to the plain value, as does the stand-in metadata, which has no
+signatures.
+
+The same applies to `bool`, `char` and small integers, which can come back as
+`Int32`: `CorDebugValueDeclaredPrimitive` presents them as the declared return
+type.
+
+Not typed, on purpose: eval-stack slots (VS doesn't display them, and typing
+them would need IL type-flow analysis).
+
+## 6. Frame type parameters
+
+Without `ICorDebugILFrame2.EnumerateTypeParameters` VS types every `T` as
+`object`, and editing a `T` local fails. The list is the declaring type's
+arguments followed by the method's. They come from
+`Engine.GetStackGenericContext`; when the device doesn't answer, class arguments
+are still recovered from `this` (instance methods where `this` is of the
+declaring type itself). If any argument is unknown the frame reports
+`E_NOTIMPL`.
+
+## 7. Generic context
+
+The device can't run or read anything in a generic type without being told the
+instantiation. It is exchanged as a tree
+(`Debugging_Stack_GenericContext.Node`); `CorDebugTypeParameter.FromNode` and
+`ToNode` convert to and from `ICorDebugType`. Primitives, `string` and `object`
+are identified by data type, enums and structs are `VALUETYPE`, arrays carry
+their depth, and every class needs exactly one argument per generic parameter.
+A primitive can reach `ToNode` with or without its class.
+
+- Function evaluation: VS passes the arguments to `CallParameterizedFunction`;
+  `CorDebugEval.CreateEvalThread` uses `Engine.TryCreateGenericThread`. If the
+  context is incomplete it throws: a plain thread would never finish the call
+  and the debugger would disable further evaluations.
+- Statics: `Engine.GetGenericStaticFieldValue`. The type comes from the
+  `ICorDebugType` (or the frame). A refused read (no statics yet) reports
+  `CORDBG_E_STATIC_VAR_NOT_AVAILABLE`.
+- `ICorDebugClass2.GetParameterizedType` keeps the class and arguments, so VS's
+  later calls on that type have them.
+
+- Virtual and interface calls take the context of the method that actually
+  runs. If that is another generic type, its arguments come from `this` when
+  `this` is of exactly that type, else from `Engine.GetValueGenericContext`
+  (overrides inherited from a generic base).
+- Construction: `Engine.AllocateGenericObject`, then the constructor runs like
+  any other generic call.
+- A method returning `T` gets its enum typing from the type argument.
+- A value whose instantiation has no TypeSpec in any assembly (e.g. the
+  collection debug view VS constructs) arrives without one:
+  `FromRuntimeValue` then asks `Engine.GetValueGenericContext`, which takes
+  any method of the type.
+
+The VS2019 copy doesn't have this: its debugger package lacks these commands.
+
+## 8. Constructor evaluation
+
+When an evaluation thread ends, nanoCLR clears the scratch pad slot it was
+given and writes the return value there, or the exception. A constructor returns
+nothing, so running it with the slot that holds the new object leaves the object
+unreferenced: later calls on it get a null `this`. `CorDebugEval.NewObject`
+allocates into one slot, runs the constructor with another, and returns the
+allocated value unless the constructor threw.
+
+Newer firmware keeps the object in the constructor's slot instead. The two slots
+are still needed for firmware that clears it.
+
+## 9. Null values
+
+For a `null` literal the expression evaluator calls `ICorDebugEval.CreateValue`
+with a reference element type and expects a null reference. nanoCLR has no
+command to create one, so the scratch pad slot gets an object and is then
+assigned null. Returning the object itself makes the call fail with
+`CLR_E_WRONG_TYPE`.
+
+## 10. Member tokens
+
+`Pdbx` fields and methods carry their tokens in `Token`. The token properties
+inherited from `ClassMember` are never set, so don't read them.

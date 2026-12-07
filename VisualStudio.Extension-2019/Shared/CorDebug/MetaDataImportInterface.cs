@@ -1755,6 +1755,120 @@ namespace nanoFramework.Tools.VisualStudio.Extension.MetaData
             return new Tuple<uint, uint>(cArgs, genericParamCount);
         }
 
+        public static byte MethodGetReturnElementType(IMetaDataImport mdi, uint tk)
+        {
+            byte* pSig = MethodGetReturnSignature(mdi, tk, out byte* pEnd);
+
+            return pSig < pEnd ? *pSig : (byte)0;
+        }
+
+        private static byte* MethodGetReturnSignature(IMetaDataImport mdi, uint tk, out byte* pEnd)
+        {
+            const byte ELEMENT_TYPE_CMOD_REQD = 0x1F;
+            const byte ELEMENT_TYPE_CMOD_OPT = 0x20;
+
+            uint cbSig;
+            byte* pSig;
+            mdi.GetMethodProps(tk, IntPtr.Zero, IntPtr.Zero, 0, IntPtr.Zero, IntPtr.Zero, (IntPtr)(&pSig), (IntPtr)(&cbSig), IntPtr.Zero, IntPtr.Zero);
+
+            if (pSig == null || cbSig == 0)
+            {
+                pEnd = null;
+                return null;
+            }
+
+            pEnd = pSig + cbSig;
+
+            byte flags = *pSig++;
+
+            if ((flags & (byte)CorCallingConvention.IMAGE_CEE_CS_CALLCONV_GENERIC) != 0)
+            {
+                // generic parameters count
+                CorSigUncompressData(ref pSig);
+            }
+
+            // parameters count
+            CorSigUncompressData(ref pSig);
+
+            // custom modifiers on the return type
+            while (pSig < pEnd && (*pSig == ELEMENT_TYPE_CMOD_REQD || *pSig == ELEMENT_TYPE_CMOD_OPT))
+            {
+                pSig++;
+                CorSigUncompressData(ref pSig);
+            }
+
+            return pSig;
+        }
+
+        /// <summary>
+        /// Returns the TypeDef or TypeRef token of a method's return type when that type is a value type
+        /// (ELEMENT_TYPE_VALUETYPE), or 0 for any other return type.
+        /// </summary>
+        public static uint MethodGetReturnValueTypeToken(IMetaDataImport mdi, uint tk)
+        {
+            const byte ELEMENT_TYPE_VALUETYPE = 0x11;
+
+            byte* pSig = MethodGetReturnSignature(mdi, tk, out byte* pEnd);
+
+            if (pSig >= pEnd || *pSig != ELEMENT_TYPE_VALUETYPE)
+            {
+                return 0;
+            }
+
+            pSig++;
+
+            // TypeDefOrRef coded token: low 2 bits are the table, the rest is the RID
+            uint coded = CorSigUncompressData(ref pSig);
+            uint rid = coded >> 2;
+
+            switch (coded & 0x3)
+            {
+                case 0:
+                    return (uint)CorTokenType.mdtTypeDef | rid;
+
+                case 1:
+                    return (uint)CorTokenType.mdtTypeRef | rid;
+
+                default:
+                    // TypeSpec: not an enum
+                    return 0;
+            }
+        }
+
+        /// <summary>
+        /// Returns a TypeRef's full name in Cecil format ("Namespace.Outer/Inner"), matching the class
+        /// names stored in the pdbx.
+        /// </summary>
+        public static string TypeRefGetFullName(IMetaDataImport mdi, uint tr)
+        {
+            uint tkResolutionScope;
+            uint chName;
+
+            mdi.GetTypeRefProps(tr, (IntPtr)(&tkResolutionScope), IntPtr.Zero, 0, (IntPtr)(&chName));
+
+            if (chName == 0)
+            {
+                return null;
+            }
+
+            char* szName = stackalloc char[(int)chName];
+
+            mdi.GetTypeRefProps(tr, IntPtr.Zero, (IntPtr)szName, chName, (IntPtr)(&chName));
+
+            // chName includes the terminating null
+            string name = new string(szName, 0, (int)chName - 1);
+
+            if (TypeFromToken(tkResolutionScope) == (uint)CorTokenType.mdtTypeRef)
+            {
+                // nested type: the resolution scope is the enclosing type
+                string enclosingName = TypeRefGetFullName(mdi, tkResolutionScope);
+
+                return enclosingName == null ? null : enclosingName + "/" + name;
+            }
+
+            return name;
+        }
+
         //need to parse localsig -- need to parse IL to get locals sig??!
         public static uint MethodGetNumLocal(IMetaDataImport mdi, uint tk)
         {

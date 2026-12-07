@@ -26,6 +26,11 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         EvalResult _resultType;
         bool _fException;
 
+        CorDebugClass _declaredEnumClass;
+        CorElementType _declaredPrimitive;
+
+        CorDebugValue _constructedObject;
+
         public enum EvalResult
         {
             NotFinished,
@@ -69,9 +74,18 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
         private CorDebugValue GetResultValue ()
         {
+            if (_resultValue == null && _resultType != EvalResult.Exception)
+            {
+                _resultValue = _constructedObject;
+            }
+
             if (_resultValue == null)
             {
-                _resultValue = Process.ScratchPad.GetValue (_iScratchPad, _appDomain);
+                _resultValue = Process.ScratchPad.GetValue (
+                    _iScratchPad,
+                    _appDomain,
+                    _resultType == EvalResult.Complete ? _declaredEnumClass : null,
+                    _resultType == EvalResult.Complete ? _declaredPrimitive : default(CorElementType));
             }
 
             return _resultValue;
@@ -90,7 +104,10 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         private void ResetScratchPadLocation()
         {
             _iScratchPad = SCRATCH_PAD_INDEX_NOT_INITIALIZED;
-            _resultValue = null;            
+            _resultValue = null;
+            _declaredEnumClass = null;
+            _declaredPrimitive = default(CorElementType);
+            _constructedObject = null;
         }
 
         public void StoppedOnUnhandledException()
@@ -259,6 +276,10 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
                 CorDebugFunction function = (CorDebugFunction)pFunction;
 
+                // See CorDebug/CLAUDE.md "Enum display".
+                _declaredEnumClass = function.GetReturnEnumClass();
+                _declaredPrimitive = function.GetReturnElementType();
+
                 uint md = function.MethodDef_Index;
                 if(function.IsVirtual && function.IsInstance)
                 {
@@ -339,11 +360,22 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
         int ICorDebugEval.CreateValue(CorElementType elementType, ICorDebugClass pElementClass, out ICorDebugValue ppValue)
         {
-            uint tdIndex = GetTypeDef_Index(elementType, pElementClass);
-            Debug.Assert(Utility.FImplies(pElementClass != null, elementType == CorElementType.ELEMENT_TYPE_VALUETYPE));
+            // See CorDebug/CLAUDE.md "Null values".
+            bool isNull = elementType == CorElementType.ELEMENT_TYPE_CLASS
+                || elementType == CorElementType.ELEMENT_TYPE_OBJECT
+                || elementType == CorElementType.ELEMENT_TYPE_STRING;
+
+            uint tdIndex = isNull
+                ? GetTypeDef_Index(CorElementType.ELEMENT_TYPE_CLASS, null)
+                : GetTypeDef_Index(elementType, pElementClass);
 
             Process.SetCurrentAppDomain(AppDomain);
             Engine.AllocateObject(GetScratchPadLocation (), tdIndex);
+
+            if (isNull)
+            {
+                Engine.GetScratchPadValue(GetScratchPadLocation ()).Assign((RuntimeValue)null);
+            }
 
             ppValue = GetResultValue ();
             ResetScratchPadLocation ();
@@ -363,7 +395,12 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             
             ICorDebugValue[] args = new ICorDebugValue[nArgs + 1];
 
-            args[0] = GetResultValue ();
+            // See CorDebug/CLAUDE.md "Constructor evaluation".
+            _constructedObject = GetResultValue ();
+            _iScratchPad = Process.ScratchPad.ReserveScratchBlock ();
+            _resultValue = null;
+
+            args[0] = _constructedObject;
             ppArgs.CopyTo (args, 1);
             ((ICorDebugEval)this).CallFunction (pConstructor, (uint)args.Length, args);
 

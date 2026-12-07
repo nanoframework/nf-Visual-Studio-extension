@@ -122,6 +122,126 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             get { return MetaData.Helper.MethodGetGenericParamCount(Class.Assembly.MetaDataImport, _pdbxMethod.Token.CLRToken); }
         }
 
+        /// <summary>
+        /// Class of the declared return type, when it is an enum.
+        /// </summary>
+        /// <returns>The enum class, or <see langword="null"/> when the return type isn't an enum or can't be resolved.</returns>
+        public CorDebugClass GetReturnEnumClass()
+        {
+            if (!HasSymbols)
+            {
+                return null;
+            }
+
+            try
+            {
+                MetaData.IMetaDataImport mdi = Assembly.MetaDataImport;
+
+                if (mdi == null || mdi is MetaData.MetaDataImport)
+                {
+                    return null;
+                }
+
+                uint tkType = MetaData.Helper.MethodGetReturnValueTypeToken(mdi, _pdbxMethod.Token.CLRToken);
+
+                CorDebugClass cls = null;
+
+                switch (tkType & 0xff000000)
+                {
+                    case (uint)MetaData.CorTokenType.mdtTypeDef:
+                        cls = Assembly.GetClassFromCLRToken(tkType);
+                        break;
+
+                    case (uint)MetaData.CorTokenType.mdtTypeRef:
+                        cls = AppDomain.ClassFromFullName(MetaData.Helper.TypeRefGetFullName(mdi, tkType));
+                        break;
+                }
+
+                return cls != null && cls.IsEnum ? cls : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        internal CorDebugClass GetReturnEnumClass(ICorDebugType[] classArguments, ICorDebugType[] methodArguments)
+        {
+            if (!HasSymbols)
+            {
+                return null;
+            }
+
+            try
+            {
+                MetaData.IMetaDataImport mdi = Assembly.MetaDataImport;
+
+                if (mdi == null
+                    || mdi is MetaData.MetaDataImport
+                    || !MetaData.Helper.MethodReturnsGenericParameter(mdi, _pdbxMethod.Token.CLRToken, out bool ofMethod, out int index))
+                {
+                    return null;
+                }
+
+                ICorDebugType[] arguments = ofMethod ? methodArguments : classArguments;
+
+                if (index >= arguments.Length)
+                {
+                    return null;
+                }
+
+                arguments[index].GetClass(out ICorDebugClass argumentClass);
+
+                return argumentClass is CorDebugClass cls && cls.IsEnum ? cls : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        internal CorElementType GetReturnElementType()
+        {
+            if (!HasSymbols)
+            {
+                return default(CorElementType);
+            }
+
+            try
+            {
+                MetaData.IMetaDataImport mdi = Assembly.MetaDataImport;
+
+                return mdi == null || mdi is MetaData.MetaDataImport
+                    ? default(CorElementType)
+                    : (CorElementType)MetaData.Helper.MethodGetReturnElementType(mdi, _pdbxMethod.Token.CLRToken);
+            }
+            catch
+            {
+                return default(CorElementType);
+            }
+        }
+        internal CorElementType GetReturnElementType(ICorDebugType[] classArguments, ICorDebugType[] methodArguments)
+        {
+            CorElementType type = GetReturnElementType();
+
+            if (type != CorElementType.ELEMENT_TYPE_VAR && type != CorElementType.ELEMENT_TYPE_MVAR)
+            {
+                return type;
+            }
+
+            if (MetaData.Helper.MethodReturnsGenericParameter(Assembly.MetaDataImport, _pdbxMethod.Token.CLRToken, out bool ofMethod, out int index))
+            {
+                ICorDebugType[] arguments = ofMethod ? methodArguments : classArguments;
+
+                if (index < arguments.Length)
+                {
+                    arguments[index].GetType(out type);
+                }
+            }
+
+            return type;
+        }
+
         public uint GetILCLRFromILnanoCLR(uint ilnanoCLR)
         {
             uint ilCLR;

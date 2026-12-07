@@ -122,6 +122,70 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             get { return MetaData.Helper.MethodGetGenericParamCount(Class.Assembly.MetaDataImport, _pdbxMethod.Token.CLRToken); }
         }
 
+        /// <summary>
+        /// Class of the declared return type, when it is an enum.
+        /// </summary>
+        /// <returns>The enum class, or <see langword="null"/> when the return type isn't an enum or can't be resolved.</returns>
+        public CorDebugClass GetReturnEnumClass()
+        {
+            if (!HasSymbols)
+            {
+                return null;
+            }
+
+            try
+            {
+                MetaData.IMetaDataImport mdi = Assembly.MetaDataImport;
+
+                if (mdi == null || mdi is MetaData.MetaDataImport)
+                {
+                    return null;
+                }
+
+                uint tkType = MetaData.Helper.MethodGetReturnValueTypeToken(mdi, _pdbxMethod.Token.CLRToken);
+
+                CorDebugClass cls = null;
+
+                switch (tkType & 0xff000000)
+                {
+                    case (uint)MetaData.CorTokenType.mdtTypeDef:
+                        cls = Assembly.GetClassFromCLRToken(tkType);
+                        break;
+
+                    case (uint)MetaData.CorTokenType.mdtTypeRef:
+                        cls = AppDomain.ClassFromFullName(MetaData.Helper.TypeRefGetFullName(mdi, tkType));
+                        break;
+                }
+
+                return cls != null && cls.IsEnum ? cls : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        internal CorElementType GetReturnElementType()
+        {
+            if (!HasSymbols)
+            {
+                return default(CorElementType);
+            }
+
+            try
+            {
+                MetaData.IMetaDataImport mdi = Assembly.MetaDataImport;
+
+                return mdi == null || mdi is MetaData.MetaDataImport
+                    ? default(CorElementType)
+                    : (CorElementType)MetaData.Helper.MethodGetReturnElementType(mdi, _pdbxMethod.Token.CLRToken);
+            }
+            catch
+            {
+                return default(CorElementType);
+            }
+        }
+
         public uint GetILCLRFromILnanoCLR(uint ilnanoCLR)
         {
             uint ilCLR;

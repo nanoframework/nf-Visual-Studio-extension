@@ -309,9 +309,9 @@
       },
       "nanoFramework.Tools.Debugger.Net": {
         "type": "Direct",
-        "requested": "[3.0.0-preview.41, )",
-        "resolved": "3.0.0-preview.41",
-        "contentHash": "EXqVNN7FSGk3/GNRd28AkbhwGkvdlmZU12PPiHrp9I0Jp110Pcl4Jwlxf8FplkWg43woV3cH/50qx6hT6IJ2fQ==",
+        "requested": "[3.0.0-preview.45, )",
+        "resolved": "3.0.0-preview.45",
+        "contentHash": "PxmW2349anSiHusx+b2fw5hzJ19YGtyN1wjhaXoz1WVzMEphEcT1CLBAi3xoaksS+E2QELm9+HRN9f5UNSDSUA==",
         "dependencies": {
           "System.Formats.Cbor": "11.0.0",
           "System.IO.Ports": "11.0.0"
