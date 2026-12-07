@@ -975,7 +975,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                 }
             }
 
-            public CorDebugValue GetValue(int index, CorDebugAppDomain appDomain)
+            public CorDebugValue GetValue(int index, CorDebugAppDomain appDomain, CorDebugClass declaredEnumClass = null, CorElementType declaredPrimitive = default(CorElementType))
             {
                 WeakReference wr = m_scratchPad[index];
 
@@ -989,7 +989,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
                 if (val == null)
                 {
-                    val = CorDebugValue.CreateValue(m_process.Engine.GetScratchPadValue(index), appDomain);
+                    val = CorDebugValue.CreateValue(m_process.Engine.GetScratchPadValue(index), appDomain, declaredEnumClass, declaredPrimitive);
                     wr.Target = val;
                 }
 

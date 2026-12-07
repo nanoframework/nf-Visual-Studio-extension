@@ -9,6 +9,7 @@ using nanoFramework.Tools.Debugger;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Threading;
 
 namespace nanoFramework.Tools.VisualStudio.Extension
@@ -25,6 +26,11 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         CorDebugValue _resultValue;
         EvalResult _resultType;
         bool _fException;
+
+        CorDebugClass _declaredEnumClass;
+        CorElementType _declaredPrimitive;
+
+        CorDebugValue _constructedObject;
 
         public enum EvalResult
         {
@@ -69,9 +75,18 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
         private CorDebugValue GetResultValue ()
         {
+            if (_resultValue == null && _resultType != EvalResult.Exception)
+            {
+                _resultValue = _constructedObject;
+            }
+
             if (_resultValue == null)
             {
-                _resultValue = Process.ScratchPad.GetValue (_iScratchPad, _appDomain);
+                _resultValue = Process.ScratchPad.GetValue (
+                    _iScratchPad,
+                    _appDomain,
+                    _resultType == EvalResult.Complete ? _declaredEnumClass : null,
+                    _resultType == EvalResult.Complete ? _declaredPrimitive : default(CorElementType));
             }
 
             return _resultValue;
@@ -90,7 +105,10 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         private void ResetScratchPadLocation()
         {
             _iScratchPad = SCRATCH_PAD_INDEX_NOT_INITIALIZED;
-            _resultValue = null;            
+            _resultValue = null;
+            _declaredEnumClass = null;
+            _declaredPrimitive = default(CorElementType);
+            _constructedObject = null;
         }
 
         public void StoppedOnUnhandledException()
@@ -198,6 +216,85 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             return tdIndex;
         }
         
+        // See CorDebug/CLAUDE.md "Generic context".
+        private uint CreateEvalThread(CorDebugFunction function, uint md, ICorDebugType[] typeArguments, ICorDebugValue[] args)
+        {
+            typeArguments = typeArguments ?? new ICorDebugType[0];
+
+            ICorDebugType[] classArguments = typeArguments.Take(function.Class.NumGenericParams).ToArray();
+            ICorDebugType[] methodArguments = typeArguments.Skip(function.Class.NumGenericParams).ToArray();
+
+            CorDebugFunction target = md == function.MethodDef_Index
+                ? function
+                : nanoCLR_TypeSystem.CorDebugFunctionFromMethodIndex(md, AppDomain) ?? function;
+
+            if (target.Class.PdbxClass != function.Class.PdbxClass)
+            {
+                classArguments = new ICorDebugType[0];
+            }
+
+            CorDebugClass cls = target.Class;
+            int classCount = cls.NumGenericParams;
+            int methodCount = (int)target.NumGenericParams;
+
+            if (classCount + methodCount == 0)
+            {
+                return Engine.CreateThread(md, GetScratchPadLocation(), _threadReal.ID);
+            }
+
+            if (classArguments.Length != classCount && target.IsInstance && args.Length > 0)
+            {
+                RuntimeValue thisValue = ((CorDebugValue)args[0]).RuntimeValue;
+
+                if (CorDebugValue.ClassFromRuntimeValue(thisValue, AppDomain)?.PdbxClass == cls.PdbxClass)
+                {
+                    classArguments = CorDebugTypeParameter.FromRuntimeValue(thisValue, AppDomain) ?? classArguments;
+                }
+            }
+
+            var declaringType = classCount > 0 ? CorDebugTypeParameter.ToDeclaringTypeNode(cls, classArguments) : null;
+            var methodNodes = methodArguments.Select(t => CorDebugTypeParameter.ToNode(t, AppDomain)).ToArray();
+
+            if (classCount > 0 && declaringType == null && target.IsInstance && args.Length > 0)
+            {
+                declaringType = Engine.GetValueGenericContext(((CorDebugValue)args[0]).RuntimeValue, md);
+
+                if (declaringType?.Arguments != null)
+                {
+                    classArguments = declaringType.Arguments.Select(n => (ICorDebugType)CorDebugTypeParameter.FromNode(n, AppDomain)).ToArray();
+                }
+            }
+
+            if ((classCount > 0 && declaringType == null)
+                || methodNodes.Length != methodCount
+                || methodNodes.Contains(null)
+                || !Engine.TryCreateGenericThread(md, GetScratchPadLocation(), _threadReal.ID, declaringType, methodNodes, out uint pid))
+            {
+                throw new ArgumentException("nanoCLR cannot call this generic function with these type arguments");
+            }
+
+            _declaredEnumClass = _declaredEnumClass ?? target.GetReturnEnumClass(classArguments, methodArguments);
+            _declaredPrimitive = target.GetReturnElementType(classArguments, methodArguments);
+
+            return pid;
+        }
+
+        private void AllocateInstance(CorDebugClass cls, ICorDebugType[] typeArguments)
+        {
+            if (cls.NumGenericParams == 0)
+            {
+                Engine.AllocateObject(GetScratchPadLocation(), cls.TypeDef_Index);
+                return;
+            }
+
+            var type = CorDebugTypeParameter.ToDeclaringTypeNode(cls, typeArguments?.Take(cls.NumGenericParams).ToArray());
+
+            if (type == null || Engine.AllocateGenericObject(GetScratchPadLocation(), type) == null)
+            {
+                throw new ArgumentException("nanoCLR cannot create an instance of this generic type");
+            }
+        }
+
         #region ICorDebugEval Members
 
         int ICorDebugEval.IsActive (out int pbActive)
@@ -244,6 +341,11 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
         int ICorDebugEval.CallFunction( ICorDebugFunction pFunction, uint nArgs, ICorDebugValue[] ppArgs )
         {
+            return CallFunction(pFunction, null, nArgs, ppArgs);
+        }
+
+        private int CallFunction(ICorDebugFunction pFunction, ICorDebugType[] typeArguments, uint nArgs, ICorDebugValue[] ppArgs)
+        {
             try
             {
                 //CreateThread will cause a thread create event to occur.  This is a virtual thread, so 
@@ -259,6 +361,10 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
                 CorDebugFunction function = (CorDebugFunction)pFunction;
 
+                // See CorDebug/CLAUDE.md "Enum display".
+                _declaredEnumClass = function.GetReturnEnumClass();
+                _declaredPrimitive = function.GetReturnElementType();
+
                 uint md = function.MethodDef_Index;
                 if(function.IsVirtual && function.IsInstance)
                 {
@@ -270,7 +376,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                 Process.SetCurrentAppDomain(AppDomain);
 
                 //Send the selected thread ID to the device so calls that use Thread.CurrentThread work as the user expects.
-                uint pid = Engine.CreateThread(md, GetScratchPadLocation(), _threadReal.ID);
+                uint pid = CreateEvalThread(function, md, typeArguments, ppArgs);
 
                 if (pid == uint.MaxValue)
                 {
@@ -330,8 +436,13 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
         int ICorDebugEval.NewObjectNoConstructor( ICorDebugClass pClass )
         {
+            return NewObjectNoConstructor(pClass, null);
+        }
+
+        private int NewObjectNoConstructor(ICorDebugClass pClass, ICorDebugType[] typeArguments)
+        {
             Process.SetCurrentAppDomain(AppDomain);
-            Engine.AllocateObject(GetScratchPadLocation (), ((CorDebugClass)pClass).TypeDef_Index);
+            AllocateInstance((CorDebugClass)pClass, typeArguments);
             EndEval (EvalResult.Complete, true);
 
             return COM_HResults.S_OK;
@@ -339,11 +450,22 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
         int ICorDebugEval.CreateValue(CorElementType elementType, ICorDebugClass pElementClass, out ICorDebugValue ppValue)
         {
-            uint tdIndex = GetTypeDef_Index(elementType, pElementClass);
-            Debug.Assert(Utility.FImplies(pElementClass != null, elementType == CorElementType.ELEMENT_TYPE_VALUETYPE));
+            // See CorDebug/CLAUDE.md "Null values".
+            bool isNull = elementType == CorElementType.ELEMENT_TYPE_CLASS
+                || elementType == CorElementType.ELEMENT_TYPE_OBJECT
+                || elementType == CorElementType.ELEMENT_TYPE_STRING;
+
+            uint tdIndex = isNull
+                ? GetTypeDef_Index(CorElementType.ELEMENT_TYPE_CLASS, null)
+                : GetTypeDef_Index(elementType, pElementClass);
 
             Process.SetCurrentAppDomain(AppDomain);
             Engine.AllocateObject(GetScratchPadLocation (), tdIndex);
+
+            if (isNull)
+            {
+                Engine.GetScratchPadValue(GetScratchPadLocation ()).Assign((RuntimeValue)null);
+            }
 
             ppValue = GetResultValue ();
             ResetScratchPadLocation ();
@@ -353,19 +475,29 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
         int ICorDebugEval.NewObject( ICorDebugFunction pConstructor, uint nArgs, ICorDebugValue[] ppArgs )
         {
+            return NewObject(pConstructor, null, nArgs, ppArgs);
+        }
+
+        private int NewObject(ICorDebugFunction pConstructor, ICorDebugType[] typeArguments, uint nArgs, ICorDebugValue[] ppArgs)
+        {
             Debug.Assert (nArgs == ppArgs.Length);
 
             CorDebugFunction f = (CorDebugFunction)pConstructor;
             CorDebugClass c = f.Class;
 
             Process.SetCurrentAppDomain(AppDomain);
-            Engine.AllocateObject(GetScratchPadLocation (), c.TypeDef_Index);
+            AllocateInstance(c, typeArguments);
             
             ICorDebugValue[] args = new ICorDebugValue[nArgs + 1];
 
-            args[0] = GetResultValue ();
+            // See CorDebug/CLAUDE.md "Constructor evaluation".
+            _constructedObject = GetResultValue ();
+            _iScratchPad = Process.ScratchPad.ReserveScratchBlock ();
+            _resultValue = null;
+
+            args[0] = _constructedObject;
             ppArgs.CopyTo (args, 1);
-            ((ICorDebugEval)this).CallFunction (pConstructor, (uint)args.Length, args);
+            CallFunction(pConstructor, typeArguments, (uint)args.Length, args);
 
             return COM_HResults.S_OK;
         }
@@ -383,7 +515,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
         int ICorDebugEval2.CallParameterizedFunction(ICorDebugFunction pFunction, uint nTypeArgs, ICorDebugType[] ppTypeArgs, uint nArgs, ICorDebugValue[] ppArgs)
         {
-            return ((ICorDebugEval)this).CallFunction(pFunction, nArgs, ppArgs);
+            return CallFunction(pFunction, ppTypeArgs, nArgs, ppArgs);
         }
 
         int ICorDebugEval2.CreateValueForType(ICorDebugType pType, out ICorDebugValue ppValue)
@@ -399,12 +531,12 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
         int ICorDebugEval2.NewParameterizedObject(ICorDebugFunction pConstructor, uint nTypeArgs, ICorDebugType[] ppTypeArgs, uint nArgs, ICorDebugValue[] ppArgs)
         {
-            return ((ICorDebugEval)this).NewObject(pConstructor, nArgs, ppArgs);
+            return NewObject(pConstructor, ppTypeArgs, nArgs, ppArgs);
         }
 
         int ICorDebugEval2.NewParameterizedObjectNoConstructor(ICorDebugClass pClass, uint nTypeArgs, ICorDebugType[] ppTypeArgs)
         {
-            return ((ICorDebugEval)this).NewObjectNoConstructor(pClass);
+            return NewObjectNoConstructor(pClass, ppTypeArgs);
         }
 
         int ICorDebugEval2.NewParameterizedArray(ICorDebugType pElementType, uint rank, ref uint dims, ref uint lowBounds)

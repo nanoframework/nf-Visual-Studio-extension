@@ -6,6 +6,8 @@
 
 using CorDebugInterop;
 using nanoFramework.Tools.Debugger;
+using nanoFramework.Tools.Debugger.WireProtocol;
+using System.Linq;
 
 namespace nanoFramework.Tools.VisualStudio.Extension
 {
@@ -149,6 +151,17 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             return COM_HResults.S_OK;
         }
 
+        internal void GetTypeInfo(out CorElementType elementType, out CorDebugClass cls, out ICorDebugType[] arguments)
+        {
+            elementType = m_elemType;
+
+            cls = m_elemType == CorElementType.ELEMENT_TYPE_CLASS || m_elemType == CorElementType.ELEMENT_TYPE_VALUETYPE
+                ? CorDebugValue.ClassFromRuntimeValue(m_rtv, AppDomain)
+                : null;
+
+            arguments = CorDebugTypeParameter.FromRuntimeValue(m_rtv, AppDomain);
+        }
+
         int ICorDebugType.GetType(out CorElementType ty)
         {
             // Return CorElementType element type.
@@ -178,13 +191,20 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
         int ICorDebugType.GetStaticFieldValue(uint fieldDef, ICorDebugFrame pFrame, out ICorDebugValue ppValue)
         {
-            uint fd = nanoCLR_TypeSystem.ClassMemberIndexFromCLRToken(fieldDef, this.Assembly);
+            CorDebugClass cls = CorDebugValue.ClassFromRuntimeValue(m_rtv, AppDomain);
 
-            this.Process.SetCurrentAppDomain(this.AppDomain);
-            RuntimeValue rtv = this.Engine.GetStaticFieldValue(fd);
-            ppValue = CorDebugValue.CreateValue(rtv, this.AppDomain);
+            if (cls == null)
+            {
+                ppValue = null;
+                return COM_HResults.E_FAIL;
+            }
 
-            return COM_HResults.S_OK;
+            if (cls.NumGenericParams > 0)
+            {
+                return cls.GetGenericStaticFieldValue(fieldDef, CorDebugTypeParameter.FromRuntimeValue(m_rtv, AppDomain), out ppValue);
+            }
+
+            return ((ICorDebugClass)cls).GetStaticFieldValue(fieldDef, pFrame, out ppValue);
         }
 
         int ICorDebugType.GetBase(out ICorDebugType pBase)
@@ -194,17 +214,211 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         }
     }
 
-    // One type argument of a closed generic instance, handed to the expression evaluator through
-    // ICorDebugType.EnumerateTypeParameters. See CorDebug/CLAUDE.md "Consumer side".
+    // See CorDebug/CLAUDE.md "Generic context".
     public class CorDebugTypeParameter : ICorDebugType
     {
         private readonly CorElementType _elementType;
         private readonly CorDebugClass _class;
 
-        private CorDebugTypeParameter(CorElementType elementType, CorDebugClass cls)
+        // type arguments of a generic class, or the element type of an SZARRAY; null when none
+        private readonly ICorDebugType[] _arguments;
+
+        // set when the arguments, even none, are the ones the device reported
+        private bool _fromDevice;
+
+        private CorDebugTypeParameter(CorElementType elementType, CorDebugClass cls, ICorDebugType[] arguments = null)
         {
             _elementType = elementType;
             _class = cls;
+            _arguments = arguments != null && arguments.Length > 0 ? arguments : null;
+        }
+
+        internal static CorDebugTypeParameter ForClass(CorElementType elementType, CorDebugClass cls, ICorDebugType[] arguments)
+        {
+            return new CorDebugTypeParameter(elementType, cls, (ICorDebugType[])arguments?.Clone());
+        }
+
+        internal static CorDebugTypeParameter FromNode(Commands.Debugging_Stack_GenericContext.Node node, CorDebugAppDomain appDomain)
+        {
+            if (node == null)
+            {
+                return null;
+            }
+
+            CorDebugClass cls = null;
+            ICorDebugType[] arguments = null;
+
+            if (!_primitiveElementTypes.TryGetValue(node.DataType, out CorElementType elementType))
+            {
+                cls = nanoCLR_TypeSystem.CorDebugClassFromTypeIndex(node.TypeDefIndex, appDomain);
+
+                if (cls == null)
+                {
+                    return null;
+                }
+
+                elementType = cls.IsEnum || node.DataType == nanoClrDataType.DATATYPE_VALUETYPE
+                    ? CorElementType.ELEMENT_TYPE_VALUETYPE
+                    : CorElementType.ELEMENT_TYPE_CLASS;
+
+                if (node.Arguments != null && node.Arguments.Count > 0)
+                {
+                    arguments = new ICorDebugType[node.Arguments.Count];
+
+                    for (int i = 0; i < arguments.Length; i++)
+                    {
+                        arguments[i] = FromNode(node.Arguments[i], appDomain);
+
+                        if (arguments[i] == null)
+                        {
+                            return null;
+                        }
+                    }
+                }
+            }
+
+            var type = new CorDebugTypeParameter(elementType, cls, arguments) { _fromDevice = true };
+
+            for (int level = 0; level < node.ArrayLevels; level++)
+            {
+                type = new CorDebugTypeParameter(CorElementType.ELEMENT_TYPE_SZARRAY, null, new ICorDebugType[] { type });
+            }
+
+            return type;
+        }
+
+        internal static Commands.Debugging_Stack_GenericContext.Node ToNode(ICorDebugType type, CorDebugAppDomain appDomain)
+        {
+            CorElementType elementType;
+            CorDebugClass cls;
+            ICorDebugType[] arguments;
+            bool arityKnown;
+
+            if (type is CorDebugTypeParameter parameter)
+            {
+                elementType = parameter._elementType;
+                cls = parameter._class;
+                arguments = parameter._arguments;
+                arityKnown = parameter._fromDevice || arguments != null;
+            }
+            else if (type is CorDebugGenericType generic)
+            {
+                generic.GetTypeInfo(out elementType, out cls, out arguments);
+                arityKnown = arguments != null || generic.m_rtv?.IsGenericInstance == false;
+            }
+            else
+            {
+                return null;
+            }
+
+            if (elementType == CorElementType.ELEMENT_TYPE_SZARRAY)
+            {
+                var element = arguments?.Length == 1 ? ToNode(arguments[0], appDomain) : null;
+
+                if (element == null || element.ArrayLevels == byte.MaxValue)
+                {
+                    return null;
+                }
+
+                return new Commands.Debugging_Stack_GenericContext.Node(
+                    element.TypeDefIndex,
+                    element.DataType,
+                    (byte)(element.ArrayLevels + 1),
+                    element.Arguments);
+            }
+
+            foreach (var primitive in _primitiveElementTypes)
+            {
+                if (cls == null ? primitive.Value == elementType : cls.PdbxClass?.Name == PrimitiveClassName(primitive.Key))
+                {
+                    CorDebugClass primitiveClass = cls ?? appDomain.ClassFromFullName(PrimitiveClassName(primitive.Key));
+
+                    return primitiveClass == null
+                        ? null
+                        : new Commands.Debugging_Stack_GenericContext.Node(primitiveClass.TypeDef_Index, primitive.Key);
+                }
+            }
+
+            // See CorDebug/CLAUDE.md "Generic context".
+            if (cls == null || (cls.PdbxClass == null && (cls.HasSymbols || !arityKnown)))
+            {
+                return null;
+            }
+
+            return ClassNode(
+                cls,
+                elementType == CorElementType.ELEMENT_TYPE_VALUETYPE || cls.IsValueType,
+                arguments,
+                cls.PdbxClass == null ? arguments?.Length ?? 0 : cls.NumGenericParams,
+                appDomain);
+        }
+
+        internal static Commands.Debugging_Stack_GenericContext.Node ToDeclaringTypeNode(CorDebugClass cls, ICorDebugType[] arguments)
+        {
+            return cls.PdbxClass == null ? null : ClassNode(cls, cls.IsValueType, arguments, cls.NumGenericParams, cls.AppDomain);
+        }
+
+        private static Commands.Debugging_Stack_GenericContext.Node ClassNode(
+            CorDebugClass cls,
+            bool isValueType,
+            ICorDebugType[] arguments,
+            int arity,
+            CorDebugAppDomain appDomain)
+        {
+            if ((arguments?.Length ?? 0) != arity)
+            {
+                return null;
+            }
+
+            var argumentNodes = new Commands.Debugging_Stack_GenericContext.Node[arity];
+
+            for (int i = 0; i < argumentNodes.Length; i++)
+            {
+                argumentNodes[i] = ToNode(arguments[i], appDomain);
+
+                if (argumentNodes[i] == null)
+                {
+                    return null;
+                }
+            }
+
+            return new Commands.Debugging_Stack_GenericContext.Node(
+                cls.TypeDef_Index,
+                isValueType ? nanoClrDataType.DATATYPE_VALUETYPE : nanoClrDataType.DATATYPE_CLASS,
+                0,
+                argumentNodes);
+        }
+
+        private static string PrimitiveClassName(nanoClrDataType dataType)
+        {
+            switch (dataType)
+            {
+                case nanoClrDataType.DATATYPE_BOOLEAN: return "System.Boolean";
+                case nanoClrDataType.DATATYPE_CHAR: return "System.Char";
+                case nanoClrDataType.DATATYPE_I1: return "System.SByte";
+                case nanoClrDataType.DATATYPE_U1: return "System.Byte";
+                case nanoClrDataType.DATATYPE_I2: return "System.Int16";
+                case nanoClrDataType.DATATYPE_U2: return "System.UInt16";
+                case nanoClrDataType.DATATYPE_I4: return "System.Int32";
+                case nanoClrDataType.DATATYPE_U4: return "System.UInt32";
+                case nanoClrDataType.DATATYPE_I8: return "System.Int64";
+                case nanoClrDataType.DATATYPE_U8: return "System.UInt64";
+                case nanoClrDataType.DATATYPE_R4: return "System.Single";
+                case nanoClrDataType.DATATYPE_R8: return "System.Double";
+                case nanoClrDataType.DATATYPE_STRING: return "System.String";
+                case nanoClrDataType.DATATYPE_OBJECT: return "System.Object";
+                default: return "System.Void";
+            }
+        }
+
+        internal static CorDebugTypeParameter ForPrimitive(CorElementType elementType)
+        {
+            return new CorDebugTypeParameter(elementType, null);
+        }
+
+        internal static CorDebugTypeParameter ForEnum(CorDebugClass enumClass)
+        {
+            return new CorDebugTypeParameter(CorElementType.ELEMENT_TYPE_VALUETYPE, enumClass);
         }
 
         // Primitive TypeSpecArg.PrimitiveType names to CorElementType. Anything absent fails to resolve.
@@ -237,6 +451,37 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                 return null;
             }
 
+            return FromTypeSpec(rtv, appDomain) ?? FromDevice(rtv, appDomain);
+        }
+
+        // See CorDebug/CLAUDE.md "Generic context".
+        private static ICorDebugType[] FromDevice(RuntimeValue rtv, CorDebugAppDomain appDomain)
+        {
+            CorDebugClass cls = CorDebugValue.ClassFromRuntimeValue(rtv, appDomain);
+
+            var method = cls?.PdbxClass?.Methods?.FirstOrDefault();
+
+            if (method == null || cls.NumGenericParams == 0)
+            {
+                return null;
+            }
+
+            var node = appDomain.Engine.GetValueGenericContext(
+                rtv,
+                nanoCLR_TypeSystem.ClassMemberIndexFromnanoCLRToken(method.Token.NanoCLRToken, cls.Assembly));
+
+            if (node?.Arguments == null || node.Arguments.Count != cls.NumGenericParams)
+            {
+                return null;
+            }
+
+            ICorDebugType[] arguments = node.Arguments.Select(n => (ICorDebugType)FromNode(n, appDomain)).ToArray();
+
+            return arguments.Contains(null) ? null : arguments;
+        }
+
+        private static ICorDebugType[] FromTypeSpec(RuntimeValue rtv, CorDebugAppDomain appDomain)
+        {
             CorDebugClass typeSpecClass = nanoCLR_TypeSystem.CorDebugClassFromTypeSpec(
                 rtv.GenericTypeSpec,
                 appDomain);
@@ -302,9 +547,39 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                 return null;
             }
 
+            ICorDebugType[] nestedArguments = null;
+            TypeSpec nested = cls.PdbxTypeSpec;
+
+            if (nested?.GenericArguments != null)
+            {
+                CorDebugAssembly nestedAssembly = cls.Assembly;
+
+                cls = nested.GenericTypeDef != null
+                    ? nestedAssembly.GetClassFromNanoCLRToken(nested.GenericTypeDef.NanoCLRToken)
+                    : appDomain?.ClassFromFullName(nested.GenericTypeDefName);
+
+                if (cls == null)
+                {
+                    return null;
+                }
+
+                nestedArguments = new ICorDebugType[nested.GenericArguments.Count];
+
+                for (int i = 0; i < nestedArguments.Length; i++)
+                {
+                    nestedArguments[i] = Resolve(nested.GenericArguments[i], nestedAssembly, appDomain);
+
+                    if (nestedArguments[i] == null)
+                    {
+                        return null;
+                    }
+                }
+            }
+
             return new CorDebugTypeParameter(
-                cls.IsEnum ? CorElementType.ELEMENT_TYPE_VALUETYPE : CorElementType.ELEMENT_TYPE_CLASS,
-                cls);
+                cls.IsEnum || cls.IsValueType ? CorElementType.ELEMENT_TYPE_VALUETYPE : CorElementType.ELEMENT_TYPE_CLASS,
+                cls,
+                nestedArguments);
         }
 
         int ICorDebugType.GetType(out CorElementType ty)
@@ -323,26 +598,43 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         int ICorDebugType.EnumerateTypeParameters(out ICorDebugTypeEnum ppTyParEnum)
         {
             ppTyParEnum = null;
-            return COM_HResults.E_NOTIMPL;
+
+            if (_arguments == null)
+            {
+                return COM_HResults.E_NOTIMPL;
+            }
+
+            ppTyParEnum = new CorDebugEnum(
+                _arguments,
+                typeof(ICorDebugType),
+                typeof(ICorDebugTypeEnum)) as ICorDebugTypeEnum;
+
+            return COM_HResults.S_OK;
         }
 
         int ICorDebugType.GetFirstTypeParameter(out ICorDebugType value)
         {
-            value = null;
-            return COM_HResults.E_NOTIMPL;
+            value = _arguments?[0];
+            return value == null ? COM_HResults.E_NOTIMPL : COM_HResults.S_OK;
         }
 
         int ICorDebugType.GetRank(out uint pnRank)
         {
-            // Not an array.
-            pnRank = 0;
+            pnRank = _elementType == CorElementType.ELEMENT_TYPE_SZARRAY ? 1u : 0u;
             return COM_HResults.S_OK;
         }
 
         int ICorDebugType.GetStaticFieldValue(uint fieldDef, ICorDebugFrame pFrame, out ICorDebugValue ppValue)
         {
-            ppValue = null;
-            return COM_HResults.E_NOTIMPL;
+            if (_class == null)
+            {
+                ppValue = null;
+                return COM_HResults.E_NOTIMPL;
+            }
+
+            return _class.NumGenericParams > 0
+                ? _class.GetGenericStaticFieldValue(fieldDef, _arguments, out ppValue)
+                : ((ICorDebugClass)_class).GetStaticFieldValue(fieldDef, pFrame, out ppValue);
         }
 
         int ICorDebugType.GetBase(out ICorDebugType pBase)

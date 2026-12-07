@@ -185,6 +185,11 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
         int ICorDebugClass.GetStaticFieldValue(uint fieldDef, ICorDebugFrame pFrame, out ICorDebugValue ppValue)
         {
+            if (NumGenericParams > 0)
+            {
+                return GetGenericStaticFieldValue(fieldDef, (pFrame as CorDebugFrame)?.GetClassTypeArguments(this), out ppValue);
+            }
+
             //Cache, and invalidate when necessary???
             uint fd = nanoCLR_TypeSystem.ClassMemberIndexFromCLRToken(fieldDef, Assembly);
             Process.SetCurrentAppDomain(AppDomain);
@@ -197,11 +202,49 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
         #endregion
 
+        internal int NumGenericParams => _pdbxClass?.NumGenericParams ?? 0;
+
+        internal bool IsValueType
+        {
+            get
+            {
+                return _pdbxClass != null
+                    && MetaData.Helper.ClassIsValueType(Assembly.MetaDataImport, _pdbxClass.Token.CLRToken);
+            }
+        }
+
+        // See CorDebug/CLAUDE.md "Generic context".
+        internal int GetGenericStaticFieldValue(uint fieldDef, ICorDebugType[] typeArguments, out ICorDebugValue ppValue)
+        {
+            ppValue = null;
+
+            var declaringType = CorDebugTypeParameter.ToDeclaringTypeNode(this, typeArguments);
+
+            if (declaringType == null)
+            {
+                return COM_HResults.CORDBG_E_STATIC_VAR_NOT_AVAILABLE;
+            }
+
+            uint fd = nanoCLR_TypeSystem.ClassMemberIndexFromCLRToken(fieldDef, Assembly);
+            Process.SetCurrentAppDomain(AppDomain);
+
+            RuntimeValue rtv = Engine.GetGenericStaticFieldValue(fd, declaringType);
+
+            if (rtv == null)
+            {
+                return COM_HResults.CORDBG_E_STATIC_VAR_NOT_AVAILABLE;
+            }
+
+            ppValue = CorDebugValue.CreateValue(rtv, AppDomain);
+
+            return COM_HResults.S_OK;
+        }
+
         #region ICorDebugClass2 Members
 
         int ICorDebugClass2.GetParameterizedType(CorElementType elementType, uint nTypeArgs, ICorDebugType[] ppTypeArgs, out ICorDebugType ppType)
         {
-            ppType = new CorDebugGenericType(elementType, null, Assembly);
+            ppType = CorDebugTypeParameter.ForClass(elementType, this, ppTypeArgs);
 
             return COM_HResults.S_OK;
         }

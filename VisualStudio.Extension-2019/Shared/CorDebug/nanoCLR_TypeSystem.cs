@@ -155,7 +155,9 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         {
             ClassMember cm = assembly.GetPdbxClassMemberFromTokenCLR(token);
 
-            return ClassMemberIndexFromnanoCLRToken(cm.NanoCLRToken, assembly);
+            Token memberToken = (cm as Field)?.Token ?? ((Method)cm).Token;
+
+            return ClassMemberIndexFromnanoCLRToken(memberToken.NanoCLRToken, assembly);
         }
 
         public static uint ClassMemberIndexFromnanoCLRToken(uint token, CorDebugAssembly assembly)

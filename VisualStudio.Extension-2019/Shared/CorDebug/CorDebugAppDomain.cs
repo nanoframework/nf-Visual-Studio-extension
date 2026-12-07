@@ -87,6 +87,24 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             return match;
         }
 
+        internal CorDebugClass ClassFromFullName(string fullName, string assemblyName)
+        {
+            if (string.IsNullOrEmpty(fullName) || string.IsNullOrEmpty(assemblyName))
+            {
+                return null;
+            }
+
+            foreach (CorDebugAssembly assembly in m_assemblies)
+            {
+                if (string.Equals(assembly.Name, assemblyName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return assembly.GetClassFromFullName(fullName);
+                }
+            }
+
+            return null;
+        }
+
         public bool UpdateAssemblies()
         {
             uint[] assemblies = null;            

@@ -207,6 +207,16 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             _class = cls;
         }
 
+        internal static CorDebugTypeParameter ForPrimitive(CorElementType elementType)
+        {
+            return new CorDebugTypeParameter(elementType, null);
+        }
+
+        internal static CorDebugTypeParameter ForEnum(CorDebugClass enumClass)
+        {
+            return new CorDebugTypeParameter(CorElementType.ELEMENT_TYPE_VALUETYPE, enumClass);
+        }
+
         // Primitive TypeSpecArg.PrimitiveType names to CorElementType. Anything absent fails to resolve.
         private static readonly System.Collections.Generic.Dictionary<nanoClrDataType, CorElementType> _primitiveElementTypes =
             new System.Collections.Generic.Dictionary<nanoClrDataType, CorElementType>

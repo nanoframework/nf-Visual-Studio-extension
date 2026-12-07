@@ -355,10 +355,57 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             return COM_HResults.E_NOTIMPL;
         }
 
+        // See CorDebug/CLAUDE.md "Frame type parameters".
         int ICorDebugILFrame2.EnumerateTypeParameters(out ICorDebugTypeEnum ppTyParEnum)
         {
             ppTyParEnum = null;
-            return COM_HResults.E_NOTIMPL;
+
+            ICorDebugType[] typeParameters = GetDeclaringTypeArguments();
+
+            if (typeParameters == null)
+            {
+                return COM_HResults.E_NOTIMPL;
+            }
+
+            ppTyParEnum = new CorDebugEnum(
+                typeParameters,
+                typeof(ICorDebugType),
+                typeof(ICorDebugTypeEnum)) as ICorDebugTypeEnum;
+
+            return COM_HResults.S_OK;
+        }
+
+        private ICorDebugType[] GetDeclaringTypeArguments()
+        {
+            try
+            {
+                CorDebugFunction function = Function;
+
+                if (!function.HasSymbols
+                    || function.PdbxMethod.NumGenericParams != 0
+                    || function.Class.PdbxClass == null
+                    || function.Class.PdbxClass.NumGenericParams == 0
+                    || !function.IsInstance)
+                {
+                    return null;
+                }
+
+                RuntimeValue thisValue = Engine.GetStackFrameValue(_chain.Thread.ID, _depthnanoCLR, Engine.StackValueKind.Argument, 0);
+
+                ICorDebugType[] arguments = CorDebugTypeParameter.FromRuntimeValue(thisValue, AppDomain);
+
+                if (arguments == null
+                    || CorDebugValue.ClassFromRuntimeValue(thisValue, AppDomain)?.PdbxClass != function.Class.PdbxClass)
+                {
+                    return null;
+                }
+
+                return arguments;
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         #endregion
