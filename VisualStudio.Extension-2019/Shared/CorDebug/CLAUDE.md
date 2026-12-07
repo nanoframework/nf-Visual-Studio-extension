@@ -90,9 +90,9 @@ name for exactly this reason.
 
 ## 4. Cross-assembly `ClassFromFullName` ambiguity
 
-`CorDebugAppDomain.ClassFromFullName` has two callers. The second,
-`CorDebugFunction.GetReturnEnumClass` (§5), resolves a TypeRef name the same way
-and relies on the same fail-closed behaviour. The first is
+`CorDebugFunction.GetReturnEnumClass` (§5) knows the target assembly from the
+TypeRef's resolution scope and searches only that one. The name-only
+`CorDebugAppDomain.ClassFromFullName` is for
 `CorDebugTypeParameter.Resolve`'s fallback for `TypeSpecArg.ClassName` (§1),
 reached only *after* a local-token lookup against the owning assembly has
 already failed — i.e. the class is expected to live in a *different* loaded
@@ -137,8 +137,8 @@ recover the enum from, so `m_td` is the primitive's own type. The host knows
 the called function: `CorDebugEval.CallFunction` keeps
 `CorDebugFunction.GetReturnEnumClass()`, which reads the return type from the
 method's CLR signature (`MetaData.Helper.MethodGetReturnValueTypeToken`). A
-TypeDef resolves locally; a TypeRef resolves by name through
-`ClassFromFullName` (§4). The result is created with
+TypeDef resolves locally; a TypeRef resolves by name in the assembly its
+resolution scope names (§4). The result is created with
 `CorDebugValue.CreateValue(rtv, appDomain, declaredEnumClass)`. Any failure
 falls back to the plain value, as does the stand-in metadata, which has no
 signatures.

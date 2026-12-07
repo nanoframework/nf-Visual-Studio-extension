@@ -1614,7 +1614,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension.MetaData
                 {
                     name = ClassGetName(mdi, tkExtends);
                 }
-                else
+                else if (TypeFromToken(tkExtends) == (uint)CorTokenType.mdtTypeRef)
                 {
                     uint chName;
 
@@ -1867,6 +1867,43 @@ namespace nanoFramework.Tools.VisualStudio.Extension.MetaData
             }
 
             return name;
+        }
+
+        /// <summary>
+        /// Returns the name of the assembly a TypeRef points into, or null when its scope isn't an AssemblyRef.
+        /// </summary>
+        public static string TypeRefGetAssemblyName(IMetaDataImport mdi, uint tr)
+        {
+            uint tkResolutionScope;
+            uint chName;
+
+            mdi.GetTypeRefProps(tr, (IntPtr)(&tkResolutionScope), IntPtr.Zero, 0, (IntPtr)(&chName));
+
+            if (TypeFromToken(tkResolutionScope) == (uint)CorTokenType.mdtTypeRef)
+            {
+                // nested type: the enclosing type holds the assembly scope
+                return TypeRefGetAssemblyName(mdi, tkResolutionScope);
+            }
+
+            if (TypeFromToken(tkResolutionScope) != (uint)CorTokenType.mdtAssemblyRef
+                || !(mdi is IMetaDataAssemblyImport mdai))
+            {
+                return null;
+            }
+
+            mdai.GetAssemblyRefProps(tkResolutionScope, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 0, (IntPtr)(&chName), IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+
+            if (chName == 0)
+            {
+                return null;
+            }
+
+            char* szName = stackalloc char[(int)chName];
+
+            mdai.GetAssemblyRefProps(tkResolutionScope, IntPtr.Zero, IntPtr.Zero, (IntPtr)szName, chName, (IntPtr)(&chName), IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+
+            // chName includes the terminating null
+            return new string(szName, 0, (int)chName - 1);
         }
 
         //need to parse localsig -- need to parse IL to get locals sig??!

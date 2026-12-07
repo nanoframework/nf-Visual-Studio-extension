@@ -1006,6 +1006,19 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             }
         }
 
+        public override RuntimeValue RuntimeValue
+        {
+            set
+            {
+                base.RuntimeValue = value;
+
+                if (m_valuePrimitive != null)
+                {
+                    m_valuePrimitive.RuntimeValue = value.IsBoxed ? value.GetField(1, 0) : value;
+                }
+            }
+        }
+
         private bool IsValuePrimitive()
         {
             if (m_fIsBoxed || m_fIsEnum)

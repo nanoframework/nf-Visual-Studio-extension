@@ -90,9 +90,9 @@ name for exactly this reason.
 
 ## 4. Cross-assembly `ClassFromFullName` ambiguity
 
-`CorDebugAppDomain.ClassFromFullName` has two callers. The second,
-`CorDebugFunction.GetReturnEnumClass` (§5), resolves a TypeRef name the same way
-and relies on the same fail-closed behaviour. The first is
+`CorDebugFunction.GetReturnEnumClass` (§5) knows the target assembly from the
+TypeRef's resolution scope and searches only that one. The name-only
+`CorDebugAppDomain.ClassFromFullName` is for
 `CorDebugTypeParameter.Resolve`'s fallback for `TypeSpecArg.ClassName` (§1),
 reached only *after* a local-token lookup against the owning assembly has
 already failed — i.e. the class is expected to live in a *different* loaded
@@ -137,8 +137,8 @@ recover the enum from, so `m_td` is the primitive's own type. The host knows
 the called function: `CorDebugEval.CallFunction` keeps
 `CorDebugFunction.GetReturnEnumClass()`, which reads the return type from the
 method's CLR signature (`MetaData.Helper.MethodGetReturnValueTypeToken`). A
-TypeDef resolves locally; a TypeRef resolves by name through
-`ClassFromFullName` (§4). The result is created with
+TypeDef resolves locally; a TypeRef resolves by name in the assembly its
+resolution scope names (§4). The result is created with
 `CorDebugValue.CreateValue(rtv, appDomain, declaredEnumClass)`. Any failure
 falls back to the plain value, as does the stand-in metadata, which has no
 signatures.
@@ -155,10 +155,11 @@ them would need IL type-flow analysis).
 Without `ICorDebugILFrame2.EnumerateTypeParameters` VS types every `T` as
 `object`, and editing a `T` local fails. The list is the declaring type's
 arguments followed by the method's. They come from
-`Engine.GetStackGenericContext`; when the device doesn't answer, class arguments
-are still recovered from `this` (instance methods where `this` is of the
-declaring type itself). If any argument is unknown the frame reports
-`E_NOTIMPL`.
+`Engine.GetStackGenericContext`; when the device doesn't answer, or an argument
+in its answer can't be resolved, class arguments are recovered from `this`
+(instance methods where `this` is of the declaring type itself). If any argument
+is unknown the frame reports `E_NOTIMPL`. Statics need only the class arguments,
+so unknown method arguments don't block them.
 
 ## 7. Generic context
 
@@ -169,6 +170,10 @@ instantiation. It is exchanged as a tree
 are identified by data type, enums and structs are `VALUETYPE`, arrays carry
 their depth, and every class needs exactly one argument per generic parameter.
 A primitive can reach `ToNode` with or without its class.
+
+A class from an assembly without symbols has no known parameter count. It can
+still be an argument when the count comes with it: a type built from a device
+node, a value that isn't a generic instance, or explicit arguments.
 
 - Function evaluation: VS passes the arguments to `CallParameterizedFunction`;
   `CorDebugEval.CreateEvalThread` uses `Engine.TryCreateGenericThread`. If the

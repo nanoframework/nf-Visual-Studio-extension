@@ -153,7 +153,9 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                         break;
 
                     case (uint)MetaData.CorTokenType.mdtTypeRef:
-                        cls = AppDomain.ClassFromFullName(MetaData.Helper.TypeRefGetFullName(mdi, tkType));
+                        cls = AppDomain.ClassFromFullName(
+                            MetaData.Helper.TypeRefGetFullName(mdi, tkType),
+                            MetaData.Helper.TypeRefGetAssemblyName(mdi, tkType));
                         break;
                 }
 

@@ -223,6 +223,9 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         // type arguments of a generic class, or the element type of an SZARRAY; null when none
         private readonly ICorDebugType[] _arguments;
 
+        // set when the arguments, even none, are the ones the device reported
+        private bool _fromDevice;
+
         private CorDebugTypeParameter(CorElementType elementType, CorDebugClass cls, ICorDebugType[] arguments = null)
         {
             _elementType = elementType;
@@ -274,7 +277,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                 }
             }
 
-            var type = new CorDebugTypeParameter(elementType, cls, arguments);
+            var type = new CorDebugTypeParameter(elementType, cls, arguments) { _fromDevice = true };
 
             for (int level = 0; level < node.ArrayLevels; level++)
             {
@@ -289,16 +292,19 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             CorElementType elementType;
             CorDebugClass cls;
             ICorDebugType[] arguments;
+            bool arityKnown;
 
             if (type is CorDebugTypeParameter parameter)
             {
                 elementType = parameter._elementType;
                 cls = parameter._class;
                 arguments = parameter._arguments;
+                arityKnown = parameter._fromDevice || arguments != null;
             }
             else if (type is CorDebugGenericType generic)
             {
                 generic.GetTypeInfo(out elementType, out cls, out arguments);
+                arityKnown = arguments != null || generic.m_rtv?.IsGenericInstance == false;
             }
             else
             {
@@ -333,7 +339,8 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                 }
             }
 
-            if (cls?.PdbxClass == null)
+            // See CorDebug/CLAUDE.md "Generic context".
+            if (cls == null || (cls.PdbxClass == null && (cls.HasSymbols || !arityKnown)))
             {
                 return null;
             }
@@ -342,26 +349,28 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                 cls,
                 elementType == CorElementType.ELEMENT_TYPE_VALUETYPE || cls.IsValueType,
                 arguments,
+                cls.PdbxClass == null ? arguments?.Length ?? 0 : cls.NumGenericParams,
                 appDomain);
         }
 
         internal static Commands.Debugging_Stack_GenericContext.Node ToDeclaringTypeNode(CorDebugClass cls, ICorDebugType[] arguments)
         {
-            return cls.PdbxClass == null ? null : ClassNode(cls, cls.IsValueType, arguments, cls.AppDomain);
+            return cls.PdbxClass == null ? null : ClassNode(cls, cls.IsValueType, arguments, cls.NumGenericParams, cls.AppDomain);
         }
 
         private static Commands.Debugging_Stack_GenericContext.Node ClassNode(
             CorDebugClass cls,
             bool isValueType,
             ICorDebugType[] arguments,
+            int arity,
             CorDebugAppDomain appDomain)
         {
-            if ((arguments?.Length ?? 0) != cls.NumGenericParams)
+            if ((arguments?.Length ?? 0) != arity)
             {
                 return null;
             }
 
-            var argumentNodes = new Commands.Debugging_Stack_GenericContext.Node[cls.NumGenericParams];
+            var argumentNodes = new Commands.Debugging_Stack_GenericContext.Node[arity];
 
             for (int i = 0; i < argumentNodes.Length; i++)
             {
@@ -568,7 +577,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             }
 
             return new CorDebugTypeParameter(
-                cls.IsEnum ? CorElementType.ELEMENT_TYPE_VALUETYPE : CorElementType.ELEMENT_TYPE_CLASS,
+                cls.IsEnum || cls.IsValueType ? CorElementType.ELEMENT_TYPE_VALUETYPE : CorElementType.ELEMENT_TYPE_CLASS,
                 cls,
                 nestedArguments);
         }
