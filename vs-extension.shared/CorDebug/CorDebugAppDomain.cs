@@ -50,7 +50,59 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
         public CorDebugAssembly AssemblyFromIndex(uint index)
         {
-            return CorDebugAssembly.AssemblyFromIndex( index, m_assemblies );            
+            return CorDebugAssembly.AssemblyFromIndex( index, m_assemblies );
+        }
+
+        /// <summary>
+        /// Finds a class by its Cecil full name (for example "MyNamespace.MyType") across every assembly
+        /// loaded in this AppDomain. Used to turn the type arguments spelled out in a TypeSpec name back
+        /// into classes carrying a real TypeDef token.
+        /// </summary>
+        /// <returns>The matching class, or <see langword="null"/> when no assembly declares that name.</returns>
+        internal CorDebugClass ClassFromFullName(string fullName)
+        {
+            if (string.IsNullOrEmpty(fullName))
+            {
+                return null;
+            }
+
+            // See CorDebug/CLAUDE.md "Cross-assembly ClassFromFullName ambiguity".
+            CorDebugClass match = null;
+
+            foreach (CorDebugAssembly assembly in m_assemblies)
+            {
+                CorDebugClass cls = assembly.GetClassFromFullName(fullName);
+
+                if (cls != null)
+                {
+                    if (match != null)
+                    {
+                        return null;
+                    }
+
+                    match = cls;
+                }
+            }
+
+            return match;
+        }
+
+        internal CorDebugClass ClassFromFullName(string fullName, string assemblyName)
+        {
+            if (string.IsNullOrEmpty(fullName) || string.IsNullOrEmpty(assemblyName))
+            {
+                return null;
+            }
+
+            foreach (CorDebugAssembly assembly in m_assemblies)
+            {
+                if (string.Equals(assembly.Name, assemblyName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return assembly.GetClassFromFullName(fullName);
+                }
+            }
+
+            return null;
         }
 
         public bool UpdateAssemblies()

@@ -4,7 +4,7 @@
         <Identity Id="bf694e17-fa5f-4877-9317-6d3664b2689a" Version="|%CurrentProject%;GetBuildVersion|" Language="en-US" Publisher="nanoFramework" />
         <DisplayName>.NET nanoFramework Extension</DisplayName>
         <Description xml:space="preserve">Visual Studio extension for .NET nanoFramework. Enables creating C# applications for micro-controllers and provides debugging tools.</Description>
-        <MoreInfo>http://www.nanoframework.net</MoreInfo>
+        <MoreInfo>https://www.nanoframework.net</MoreInfo>
         <License>license.txt</License>
         <GettingStartedGuide>https://docs.nanoframework.net/content/getting-started-guides/getting-started-managed.html</GettingStartedGuide>
         <ReleaseNotes>https://github.com/nanoframework/nf-Visual-Studio-extension/releases/tag/v|%CurrentProject%;GetBuildVersion|</ReleaseNotes>
@@ -12,9 +12,12 @@
         <Tags>nanoFramework;netnf;netmf;MicroFramework;C#;productivity;microcontroller;I2C;PWM;Serial;SPI;IoT;STM32;ESP32;Cortex-M</Tags>
         <Preview>true</Preview>
     </Metadata>
-    <Installation AllUsers="true">
+    <Installation AllUsers="true" ExtensionType="VSSDK+VisualStudio.Extensibility">
         <InstallationTarget Id="Microsoft.VisualStudio.Community" Version="[17.13,19.0)">
             <ProductArchitecture>amd64</ProductArchitecture>
+        </InstallationTarget>
+        <InstallationTarget Id="Microsoft.VisualStudio.Community" Version="[17.14,19.0)">
+            <ProductArchitecture>arm64</ProductArchitecture>
         </InstallationTarget>
     </Installation>
     <Dependencies>
@@ -33,7 +36,7 @@
         <Asset Type="Microsoft.VisualStudio.ItemTemplate" d:Source="Project" d:ProjectName="CSharp.ClassTemplate" d:TargetPath="|CSharp.ClassTemplate;TemplateProjectOutputGroup|" Path="ItemTemplates" d:VsixSubPath="ItemTemplates" />
         <Asset Type="Microsoft.VisualStudio.ResourceTemplate" d:Source="Project" d:ProjectName="CSharp.ResourceTemplate" d:TargetPath="|CSharp.ResourceTemplate;TemplateProjectOutputGroup|" Path="ItemTemplates" d:VsixSubPath="ItemTemplates" />
         <Asset Type="Microsoft.VisualStudio.ProjectTemplate" d:Source="Project" d:ProjectName="CSharp.TestApplication-vs2022" d:TargetPath="|CSharp.TestApplication-vs2022;TemplateProjectOutputGroup|" Path="ProjectTemplates" d:VsixSubPath="ProjectTemplates" />
-        <Asset Type="nanoFramework.CoreLibrary.1.17.11.nupkg" d:Source="File" Path="Packages\nanoFramework.CoreLibrary.1.17.11.nupkg" d:VsixSubPath="Packages" />
-        <Asset Type="nanoFramework.TestFramework.3.0.77.nupkg" d:Source="File" Path="Packages\nanoFramework.TestFramework.3.0.77.nupkg" d:VsixSubPath="Packages" />
+        <Asset Type="nanoFramework.CoreLibrary.2.0.0-preview.125.nupkg" d:Source="File" Path="Packages\nanoFramework.CoreLibrary.2.0.0-preview.125.nupkg" d:VsixSubPath="Packages" />
+        <Asset Type="nanoFramework.TestFramework.4.0.0-preview.74.nupkg" d:Source="File" Path="Packages\nanoFramework.TestFramework.4.0.0-preview.74.nupkg" d:VsixSubPath="Packages" />
     </Assets>
 </PackageManifest>

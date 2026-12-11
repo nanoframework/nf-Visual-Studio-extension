@@ -10,7 +10,6 @@ namespace nanoFramework.Tools.VisualStudio.Extension
     using System.Linq;
     using System.Net;
     using System.Windows.Forms;
-    using CommunityToolkit.Mvvm.DependencyInjection;
     using Microsoft.VisualStudio.Package;
     using Microsoft.VisualStudio.PlatformUI;
     using nanoFramework.Tools.Debugger;
@@ -26,11 +25,11 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
         private DeviceExplorerViewModel DeviceExplorerViewModel => DataContext as DeviceExplorerViewModel;
 
-        public NetworkConfigurationDialog(string helpTopic) : base(helpTopic)
+        public NetworkConfigurationDialog(DeviceExplorerViewModel viewModel, string helpTopic) : base(helpTopic)
         {
             InitializeComponent();
 
-            DataContext = Ioc.Default.GetService<DeviceExplorerViewModel>();
+            DataContext = viewModel;
 
             InitControls();
         }
@@ -38,11 +37,12 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         /// <summary>
         /// Initializes a new instance of the <see cref="NetworkConfigurationDialog"/> class.
         /// </summary>
-        public NetworkConfigurationDialog()
+        /// <param name="viewModel">The Device Explorer view model, with the configurations to edit.</param>
+        public NetworkConfigurationDialog(DeviceExplorerViewModel viewModel)
         {
             InitializeComponent();
 
-            DataContext = Ioc.Default.GetService<DeviceExplorerViewModel>();
+            DataContext = viewModel;
 
             InitControls();
         }
@@ -50,7 +50,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         // init controls
         private void InitControls()
         {
-            var networkConfiguration = DeviceExplorerViewModel.DeviceNetworkConfiguration;
+            var networkConfiguration = DeviceExplorerViewModel.DeviceNetworkConfiguration.Model;
 
             // developer note
             // because our IPMaskedTextBox is missing the required properties and events to support
@@ -98,10 +98,10 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             var wifiProfile = DeviceExplorerViewModel.DeviceWireless80211Configuration;
 
             // set pass field if it's available from the model
-            WiFiPassword.Password = wifiProfile?.Password;
+            WiFiPassword.Password = wifiProfile?.Model.Password;
 
             // if there is no valid network interface in the device: enable control for interface type selection
-            if (DeviceExplorerViewModel.DeviceNetworkConfiguration.IsUnknown)
+            if (DeviceExplorerViewModel.DeviceNetworkConfiguration.Model.IsUnknown)
             {
                 InterfaceType.IsEnabled = true;
             }
@@ -123,8 +123,12 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
         private void SaveButton_Click(object sender, System.Windows.RoutedEventArgs e)
         {
+            // copy the values edited through the bindings to the configuration blocks to save
+            DeviceExplorerViewModel.DeviceNetworkConfiguration.ApplyToModel();
+            DeviceExplorerViewModel.DeviceWireless80211Configuration.ApplyToModel();
+
             // setup device network configuration block to save
-            var networkConfigurationToSave = DeviceExplorerViewModel.DeviceNetworkConfiguration;
+            var networkConfigurationToSave = DeviceExplorerViewModel.DeviceNetworkConfiguration.Model;
 
             // IPv4 address options
             if (IPv4Automatic.IsChecked.GetValueOrDefault())
@@ -193,7 +197,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             }
 
             // Wi-Fi config
-            DeviceExplorerViewModel.DeviceWireless80211Configuration.Password = WiFiPassword.Password;
+            DeviceExplorerViewModel.DeviceWireless80211Configuration.Model.Password = WiFiPassword.Password;
 
             MessageCentre.StartProgressMessage($"Uploading network configuration to {DeviceExplorerViewModel.SelectedDevice.Description}...");
 
@@ -203,23 +207,36 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                 DeviceExplorerViewModel.SelectedDevice.CreateDebugEngine();
             }
 
-            // save network configuration to target
-            var updateResult = DeviceExplorerViewModel.SelectedDevice.DebugEngine.UpdateDeviceConfiguration(networkConfigurationToSave, 0);
+            // upload step being executed and certificates successfully uploaded, for telemetry
+            string uploadStep = "network";
+            bool rootCaUploaded = false;
+            bool deviceCertificateUploaded = false;
 
-            if (updateResult == Engine.UpdateDeviceResult.Sucess)
+            // save network configuration to target
+            var updateResult = DeviceExplorerViewModel.SelectedDevice.DebugEngine.ReplaceConfigurationBlock(networkConfigurationToSave, 0).Error;
+
+            if (updateResult == ConfigurationOperationError.Success || updateResult == ConfigurationOperationError.NoChanges)
             {
                 if (DeviceExplorerViewModel.DeviceNetworkConfiguration.InterfaceType == NetworkInterfaceType.Wireless80211)
                 {
-                    // save Wi-Fi profile to target
-                    updateResult = DeviceExplorerViewModel.SelectedDevice.DebugEngine.UpdateDeviceConfiguration(DeviceExplorerViewModel.DeviceWireless80211Configuration, 0);
+                    // save Wi-Fi profile to target: replace the 1st one, or add it if there is none
+                    // (passwords can't be read back: an empty one keeps the password stored in the device)
+                    uploadStep = "wireless";
+                    var wirelessProfile = DeviceExplorerViewModel.DeviceWireless80211Configuration.Model;
+
+                    updateResult = DeviceExplorerViewModel.SelectedDevice.DebugEngine.GetAllWireless80211Configurations().Count > 0
+                        ? DeviceExplorerViewModel.SelectedDevice.DebugEngine.ReplaceConfigurationBlock(wirelessProfile, 0, string.IsNullOrEmpty(wirelessProfile.Password)).Error
+                        : DeviceExplorerViewModel.SelectedDevice.DebugEngine.AddConfigurationBlock(wirelessProfile).Error;
                 }
             }
 
-            if (updateResult != Engine.UpdateDeviceResult.Sucess)
+            if (updateResult != ConfigurationOperationError.Success && updateResult != ConfigurationOperationError.NoChanges)
             {
                 // update failed
                 MessageCentre.OutputMessage($"Error updating {DeviceExplorerViewModel.SelectedDevice.Description} network configuration. Error: {updateResult}.");
                 MessageCentre.StopProgressMessage();
+
+                TrackNetworkConfigSaved(networkConfigurationToSave, uploadStep, updateResult, rootCaUploaded, deviceCertificateUploaded);
 
                 return;
             }
@@ -235,15 +252,24 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
                     // save Root CA file to target
                     // at position 0
-                    updateResult = DeviceExplorerViewModel.SelectedDevice.DebugEngine.UpdateDeviceConfiguration(DeviceExplorerViewModel.CaCertificateBundle, 0);
+                    // (an empty one clears it)
+                    updateResult = (DeviceExplorerViewModel.CaCertificateBundle.CertificateSize > 0
+                        ? DeviceExplorerViewModel.SelectedDevice.DebugEngine.StoreRootCaBundle(DeviceExplorerViewModel.CaCertificateBundle.Certificate)
+                        : DeviceExplorerViewModel.SelectedDevice.DebugEngine.DeleteRootCaBundle()).Error;
 
-                    if (updateResult != Engine.UpdateDeviceResult.Sucess)
+                    if (updateResult != ConfigurationOperationError.Success
+                        && updateResult != ConfigurationOperationError.NoChanges
+                        && updateResult != ConfigurationOperationError.NotFound)
                     {
                         MessageCentre.OutputMessage($"Error uploading Root CA file to {(DataContext as DeviceExplorerViewModel).SelectedDevice.Description}. Error: {updateResult}");
                         MessageCentre.StopProgressMessage();
 
+                        TrackNetworkConfigSaved(networkConfigurationToSave, "rootCa", updateResult, rootCaUploaded, deviceCertificateUploaded);
+
                         return;
                     }
+
+                    rootCaUploaded = true;
                 }
 
                 // is there a device certificate to upload?
@@ -254,23 +280,55 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                     // save device certificate file to target
                     // at position 0
 
-                    updateResult = DeviceExplorerViewModel.SelectedDevice.DebugEngine.UpdateDeviceConfiguration(DeviceExplorerViewModel.DeviceCertificate, 0);
+                    // (an empty one clears it)
+                    updateResult = (DeviceExplorerViewModel.DeviceCertificate.CertificateSize > 0
+                        ? DeviceExplorerViewModel.SelectedDevice.DebugEngine.StoreDeviceCertificate(DeviceExplorerViewModel.DeviceCertificate.Certificate)
+                        : DeviceExplorerViewModel.SelectedDevice.DebugEngine.DeleteDeviceCertificate()).Error;
 
-                    if (updateResult != Engine.UpdateDeviceResult.Sucess)
+                    if (updateResult != ConfigurationOperationError.Success
+                        && updateResult != ConfigurationOperationError.NoChanges
+                        && updateResult != ConfigurationOperationError.NotFound)
                     {
                         MessageCentre.OutputMessage($"Error uploading device certificate file to {(DataContext as DeviceExplorerViewModel).SelectedDevice.Description}. Error: {updateResult}");
                         MessageCentre.StopProgressMessage();
 
+                        TrackNetworkConfigSaved(networkConfigurationToSave, "deviceCertificate", updateResult, rootCaUploaded, deviceCertificateUploaded);
+
                         return;
                     }
+
+                    deviceCertificateUploaded = true;
                 }
             }
 
             // stop progress message
             MessageCentre.StopProgressMessage();
 
+            TrackNetworkConfigSaved(networkConfigurationToSave, null, updateResult, rootCaUploaded, deviceCertificateUploaded);
+
             // close on success
             Close();
+        }
+
+        /// <summary>
+        /// Records which kind of configuration was saved. Only flags and the result, never addresses, SSIDs, passwords or certificates.
+        /// </summary>
+        private void TrackNetworkConfigSaved(
+            DeviceConfiguration.NetworkConfigurationProperties configuration,
+            string failedStep,
+            ConfigurationOperationError result,
+            bool rootCaUploaded,
+            bool deviceCertificateUploaded)
+        {
+            ExtensionTelemetry.TrackEvent("NetworkConfigSaved", new TelemetryProperties
+            {
+                { "dhcp", configuration.StartupAddressMode == AddressMode.DHCP },
+                { "wireless", configuration.InterfaceType == NetworkInterfaceType.Wireless80211 },
+                { "root_ca_uploaded", rootCaUploaded },
+                { "device_cert_uploaded", deviceCertificateUploaded },
+                { "failed_step", failedStep },
+                { "result", result },
+            });
         }
 
         private void ShowShowRootCAFilePicker_Click(object sender, System.Windows.RoutedEventArgs e)

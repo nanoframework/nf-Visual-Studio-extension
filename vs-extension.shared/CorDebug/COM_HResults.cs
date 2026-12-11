@@ -20,5 +20,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         public static int BOOL_TO_HRESULT(bool b, int hrFalse) { return b ? S_OK : hrFalse; }
         public static int BOOL_TO_HRESULT_FAIL(bool b) { return BOOL_TO_HRESULT(b, E_FAIL); }
         public static int BOOL_TO_HRESULT_FALSE(bool b) { return BOOL_TO_HRESULT(b, S_FALSE); }
+
+        public const int CORDBG_E_STATIC_VAR_NOT_AVAILABLE = unchecked((int)0x8013131A);
     }
 }

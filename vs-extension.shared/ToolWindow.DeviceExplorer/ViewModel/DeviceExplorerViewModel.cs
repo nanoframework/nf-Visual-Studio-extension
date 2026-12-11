@@ -8,6 +8,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Messaging;
 using CommunityToolkit.Mvvm.Messaging.Messages;
@@ -16,6 +17,9 @@ using nanoFramework.Tools.Debugger;
 using nanoFramework.Tools.Debugger.WireProtocol;
 using static nanoFramework.Tools.VisualStudio.Extension.ToolWindow.ViewModel.DeviceExplorerViewModel.Messages;
 using Task = System.Threading.Tasks.Task;
+
+// the work is deliberately fire and forget, faults are reported with FileAndForget
+#pragma warning disable VSSDK007
 
 namespace nanoFramework.Tools.VisualStudio.Extension.ToolWindow.ViewModel
 {
@@ -26,6 +30,9 @@ namespace nanoFramework.Tools.VisualStudio.Extension.ToolWindow.ViewModel
     {
         public const int WRITE_TO_OUTPUT_TOKEN = 1;
         public const int SELECTED_NULL_TOKEN = 2;
+
+        // devices already reported as connected in this session, see TrackDeviceConnected
+        private static readonly HashSet<Guid> s_devicesSeen = new HashSet<Guid>();
 
         private ConnectionSource _lastDeviceConnectionSource;
 
@@ -64,11 +71,32 @@ namespace nanoFramework.Tools.VisualStudio.Extension.ToolWindow.ViewModel
         }
 
         private ObservableCollection<NanoDeviceBase> _availableDevices;
+
+        // copy of AvailableDevices, replaced on every change, for the code running on other threads
+        private NanoDeviceBase[] _availableDevicesSnapshot = Array.Empty<NanoDeviceBase>();
+
         public ObservableCollection<NanoDeviceBase> AvailableDevices
         {
             get => _availableDevices;
-            set => SetProperty(ref _availableDevices, value);
+            set
+            {
+                if (SetProperty(ref _availableDevices, value))
+                {
+                    PublishAvailableDevicesSnapshot();
+                }
+            }
         }
+
+        /// <summary>
+        /// The devices in <see cref="AvailableDevices"/>, safe to read from any thread.
+        /// </summary>
+        /// <remarks>
+        /// <see cref="AvailableDevices"/> is bound to the UI and changed on the UI thread only: code running on other threads has to use this copy.
+        /// </remarks>
+        public IReadOnlyList<NanoDeviceBase> AvailableDevicesSnapshot => Volatile.Read(ref _availableDevicesSnapshot);
+
+        private void PublishAvailableDevicesSnapshot() =>
+            Volatile.Write(ref _availableDevicesSnapshot, _availableDevices?.ToArray() ?? Array.Empty<NanoDeviceBase>());
 
         private NanoDeviceBase _selectedDevice;
         public NanoDeviceBase SelectedDevice
@@ -89,11 +117,22 @@ namespace nanoFramework.Tools.VisualStudio.Extension.ToolWindow.ViewModel
         {
             if (NanoDeviceCommService != null)
             {
+                var devices = NanoDeviceCommService.DebugClient.NanoFrameworkDevices;
+
                 NanoDeviceCommService.DebugClient.DeviceEnumerationCompleted += SerialDebugClient_DeviceEnumerationCompleted;
                 NanoDeviceCommService.DebugClient.LogMessageAvailable += DebugClient_LogMessageAvailable;
-                NanoDeviceCommService.DebugClient.NanoFrameworkDevices.CollectionChanged += NanoFrameworkDevices_CollectionChanged;
 
-                AvailableDevices = new ObservableCollection<NanoDeviceBase>(NanoDeviceCommService.DebugClient.NanoFrameworkDevices);
+                // subscribe before loading the current devices, so no change is missed
+                devices.DeviceAdded += NanoFrameworkDevices_DeviceAdded;
+                devices.DeviceRemoved += NanoFrameworkDevices_DeviceRemoved;
+
+                AvailableDevices = new ObservableCollection<NanoDeviceBase>(devices);
+
+                // the enumeration may have completed before the handlers above were attached
+                if (NanoDeviceCommService.DebugClient.IsDevicesEnumerationComplete)
+                {
+                    SerialDebugClient_DeviceEnumerationCompleted(this, EventArgs.Empty);
+                }
             }
         }
 
@@ -102,7 +141,39 @@ namespace nanoFramework.Tools.VisualStudio.Extension.ToolWindow.ViewModel
             MessageCentre.InternalErrorWriteLine(e.EventText);
         }
 
+        // the debug library raises these events on its own threads: AvailableDevices (bound to the UI) is only changed on the main thread
+
         private void SerialDebugClient_DeviceEnumerationCompleted(object sender, EventArgs e)
+        {
+            ThreadHelper.JoinableTaskFactory.RunAsync(async () =>
+            {
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+                OnDeviceEnumerationCompleted();
+            }).FileAndForget("nanoFramework/vs-extension/DeviceExplorerViewModel/1");
+        }
+
+        private void NanoFrameworkDevices_DeviceAdded(object sender, NanoDeviceEventArgs e)
+        {
+            ThreadHelper.JoinableTaskFactory.RunAsync(async () =>
+            {
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+                OnDeviceAdded(e.Device);
+            }).FileAndForget("nanoFramework/vs-extension/DeviceExplorerViewModel/2");
+        }
+
+        private void NanoFrameworkDevices_DeviceRemoved(object sender, NanoDeviceEventArgs e)
+        {
+            ThreadHelper.JoinableTaskFactory.RunAsync(async () =>
+            {
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+                OnDeviceRemoved(e.Device);
+            }).FileAndForget("nanoFramework/vs-extension/DeviceExplorerViewModel/3");
+        }
+
+        private void OnDeviceEnumerationCompleted()
         {
             SelectedTransportType = TransportType.Serial;
 
@@ -115,48 +186,74 @@ namespace nanoFramework.Tools.VisualStudio.Extension.ToolWindow.ViewModel
             }
 
             WeakReferenceMessenger.Default.Send(new NanoDeviceEnumerationCompletedMessage());
-
-            MessageCentre.StopProgressMessage();
         }
 
-        public void NanoFrameworkDevices_CollectionChanged(object sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+        /// <summary>
+        /// Records the first arrival of each device in this Visual Studio session.
+        /// The device unique ID is only kept in memory to avoid duplicates, it's never sent.
+        /// </summary>
+        private static void TrackDeviceConnected(NanoDeviceBase device)
         {
-            // handle this according to the selected device type 
-            switch (SelectedTransportType)
+            if (device is null)
             {
-                //case TransportType.Usb:
-                //    AvailableDevices = new ObservableCollection<NanoDeviceBase>(UsbDebugService.NanoFrameworkDevices);
-                //    break;
-
-                case TransportType.Serial:
-                    AvailableDevices = new ObservableCollection<NanoDeviceBase>(NanoDeviceCommService.DebugClient.NanoFrameworkDevices);
-                    break;
-
-                default:
-                    // shouldn't get here...
-                    break;
+                return;
             }
+
+            lock (s_devicesSeen)
+            {
+                if (!s_devicesSeen.Add(device.DeviceUniqueId))
+                {
+                    return;
+                }
+            }
+
+            ExtensionTelemetry.TrackEvent("DeviceConnected", ExtensionTelemetry.DeviceProperties(device));
+        }
+
+        private void OnDeviceAdded(NanoDeviceBase device)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+
+            // the device may already be there, if it was added while loading the initial list
+            if (AvailableDevices.Contains(device))
+            {
+                return;
+            }
+
+            AvailableDevices.Add(device);
+            PublishAvailableDevicesSnapshot();
 
             WeakReferenceMessenger.Default.Send(new NanoDevicesCollectionHasChangedMessage());
 
-            // launch update for arriving devices, if any
-            if (e.NewItems != null)
+            // launch update for the arriving device
+            WeakReferenceMessenger.Default.Send(new LaunchFirmwareUpdateForNanoDeviceMessage(device.DeviceUniqueId.ToString()));
+
+            TrackDeviceConnected(device);
+
+            HandleAutoSelect();
+        }
+
+        private void OnDeviceRemoved(NanoDeviceBase device)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+
+            if (!AvailableDevices.Remove(device))
             {
-                foreach (var d in e.NewItems)
-                {
-                    WeakReferenceMessenger.Default.Send(new LaunchFirmwareUpdateForNanoDeviceMessage((d as NanoDeviceBase).DeviceUniqueId.ToString()));
-                }
+                return;
             }
 
-            // signal departure of devices removed, if any
-            if (e.OldItems != null)
-            {
-                foreach (var d in e.OldItems)
-                {
-                    WeakReferenceMessenger.Default.Send(new NanoDeviceHasDepartedMessage((d as NanoDeviceBase).ConnectionId));
-                }
-            }
+            PublishAvailableDevicesSnapshot();
 
+            WeakReferenceMessenger.Default.Send(new NanoDevicesCollectionHasChangedMessage());
+
+            // signal departure of the removed device
+            WeakReferenceMessenger.Default.Send(new NanoDeviceHasDepartedMessage(device.ConnectionId));
+
+            HandleAutoSelect();
+        }
+
+        private void HandleAutoSelect()
+        {
             // handle auto-select option
             if (NanoDeviceCommService.DebugClient.IsDevicesEnumerationComplete)
             {
@@ -200,20 +297,8 @@ namespace nanoFramework.Tools.VisualStudio.Extension.ToolWindow.ViewModel
             }
         }
 
-        private void ForceNanoDeviceSelection(NanoDeviceBase nanoDevice)
-        {
-            // select the device
-            SelectedDevice = nanoDevice;
-
-            // request forced selection of device in UI
-            _ = Task.Run(() => { WeakReferenceMessenger.Default.Send(new ForceSelectionOfNanoDeviceMessage()); });
-        }
-
-        public void ForceNanoDeviceSelection()
-        {
-            // request forced selection of device in UI
-            _ = Task.Run(() => { WeakReferenceMessenger.Default.Send(new ForceSelectionOfNanoDeviceMessage()); });
-        }
+        // Device Explorer follows SelectedDevice, there's no need to force the selection in the UI
+        private void ForceNanoDeviceSelection(NanoDeviceBase nanoDevice) => SelectedDevice = nanoDevice;
 
         public void OnSelectedDeviceChanged()
         {
@@ -279,19 +364,6 @@ namespace nanoFramework.Tools.VisualStudio.Extension.ToolWindow.ViewModel
 
         #endregion
 
-        #region Network configuration dialog
-
-        public DeviceConfiguration.NetworkConfigurationProperties DeviceNetworkConfiguration { get; set; }
-
-        public DeviceConfiguration.Wireless80211ConfigurationProperties DeviceWireless80211Configuration { get; set; }
-
-        public DeviceConfiguration.X509CaRootBundleProperties CaCertificateBundle { get; set; }
-        public DeviceConfiguration.X509DeviceCertificatesProperties DeviceCertificate { get; internal set; }
-
-        public bool CanChangeMacAddress => SelectedDevice?.DebugEngine?.Capabilities?.CanChangeMacAddress ?? false;
-
-        #endregion
-
         #region messaging tokens
 
         public sealed class Messages
@@ -303,10 +375,6 @@ namespace nanoFramework.Tools.VisualStudio.Extension.ToolWindow.ViewModel
             public sealed class NanoDevicesCollectionHasChangedMessage
             {
 
-            }
-
-            public sealed class ForceSelectionOfNanoDeviceMessage
-            {
             }
 
             public sealed class LaunchFirmwareUpdateForNanoDeviceMessage : ValueChangedMessage<string>
@@ -325,13 +393,6 @@ namespace nanoFramework.Tools.VisualStudio.Extension.ToolWindow.ViewModel
 
             public sealed class SelectedNanoDeviceHasChangedMessage
             {
-            }
-
-            public sealed class VirtualDeviceOperationExecutingMessage : ValueChangedMessage<bool>
-            {
-                public VirtualDeviceOperationExecutingMessage(bool value) : base(value)
-                {
-                }
             }
         }
 

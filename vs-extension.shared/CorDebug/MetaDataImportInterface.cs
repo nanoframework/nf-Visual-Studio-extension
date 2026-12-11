@@ -1614,7 +1614,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension.MetaData
                 {
                     name = ClassGetName(mdi, tkExtends);
                 }
-                else
+                else if (TypeFromToken(tkExtends) == (uint)CorTokenType.mdtTypeRef)
                 {
                     uint chName;
 
@@ -1642,13 +1642,8 @@ namespace nanoFramework.Tools.VisualStudio.Extension.MetaData
             return nameParent == "System.Enum";
         }
 
-        //This we should keep in the pdbx?  Kind of annoying to get from here
-        //Don't think this is needed?
-        public static bool ClassIsValueClass(IMetaDataImport mdi, uint tk)
+        public static bool ClassIsValueType(IMetaDataImport mdi, uint tk)
         {
-            if ((ClassGetProps(mdi, tk) & (uint)MetaData.CorTypeAttr.tdSealed) == 0)
-                return false;
-
             string nameParent = ClassDerivesFrom(mdi, tk);
 
             return nameParent == "System.ValueType" || nameParent == "System.Enum";
@@ -1731,20 +1726,215 @@ namespace nanoFramework.Tools.VisualStudio.Extension.MetaData
             return (MethodGetAttributes(mdi, tk) & (int)CorMethodAttr.mdVirtual) != 0;
         }
 
-        //need to parse methodsig
         public static uint MethodGetNumArg(IMetaDataImport mdi, uint tk)
         {
+            return MethodGetArgumentsGenericParamsCount(mdi, tk).Item1;
+        }
+
+        public static uint MethodGetGenericParamCount(IMetaDataImport mdi, uint tk)
+        {
+            return MethodGetArgumentsGenericParamsCount(mdi, tk).Item2;
+        }
+        //need to parse methodsig
+        private static Tuple<uint, uint> MethodGetArgumentsGenericParamsCount(IMetaDataImport mdi, uint tk)
+        {
+            uint genericParamCount = 0;
+
             uint cbSig;
             byte* pSig;
             mdi.GetMethodProps(tk, IntPtr.Zero, IntPtr.Zero, 0, IntPtr.Zero, IntPtr.Zero, (IntPtr)(&pSig), (IntPtr)(&cbSig), IntPtr.Zero, IntPtr.Zero);
 
             byte flags = *pSig++;
+
+            if ((flags & (byte)CorCallingConvention.IMAGE_CEE_CS_CALLCONV_GENERIC) != 0)
+            {
+                // it's a generic instance, has generic parameters count
+                genericParamCount = *pSig++;
+            }
+
             uint cArgs = CorSigUncompressData(ref pSig);
 
             if ((flags & (byte)CorCallingConvention.IMAGE_CEE_CS_CALLCONV_HASTHIS) != 0)
+            {
                 cArgs++;
+            }
 
-            return cArgs;
+            return new Tuple<uint, uint>(cArgs, genericParamCount);
+        }
+
+        /// <summary>
+        /// Returns the TypeDef or TypeRef token of a method's return type when that type is a value type
+        /// (ELEMENT_TYPE_VALUETYPE), or 0 for any other return type.
+        /// </summary>
+        public static uint MethodGetReturnValueTypeToken(IMetaDataImport mdi, uint tk)
+        {
+            const byte ELEMENT_TYPE_VALUETYPE = 0x11;
+
+            byte* pSig = MethodGetReturnSignature(mdi, tk, out byte* pEnd);
+
+            if (pSig >= pEnd || *pSig != ELEMENT_TYPE_VALUETYPE)
+            {
+                return 0;
+            }
+
+            pSig++;
+
+            // TypeDefOrRef coded token: low 2 bits are the table, the rest is the RID
+            uint coded = CorSigUncompressData(ref pSig);
+            uint rid = coded >> 2;
+
+            switch (coded & 0x3)
+            {
+                case 0:
+                    return (uint)CorTokenType.mdtTypeDef | rid;
+
+                case 1:
+                    return (uint)CorTokenType.mdtTypeRef | rid;
+
+                default:
+                    // TypeSpec: not an enum
+                    return 0;
+            }
+        }
+
+        /// <summary>
+        /// Tells whether a method returns a generic parameter, and which one.
+        /// </summary>
+        public static bool MethodReturnsGenericParameter(IMetaDataImport mdi, uint tk, out bool ofMethod, out int index)
+        {
+            const byte ELEMENT_TYPE_VAR = 0x13;
+            const byte ELEMENT_TYPE_MVAR = 0x1E;
+
+            ofMethod = false;
+            index = 0;
+
+            byte* pSig = MethodGetReturnSignature(mdi, tk, out byte* pEnd);
+
+            if (pSig >= pEnd || (*pSig != ELEMENT_TYPE_VAR && *pSig != ELEMENT_TYPE_MVAR))
+            {
+                return false;
+            }
+
+            ofMethod = *pSig++ == ELEMENT_TYPE_MVAR;
+            index = (int)CorSigUncompressData(ref pSig);
+
+            return true;
+        }
+
+        public static byte MethodGetReturnElementType(IMetaDataImport mdi, uint tk)
+        {
+            byte* pSig = MethodGetReturnSignature(mdi, tk, out byte* pEnd);
+
+            return pSig < pEnd ? *pSig : (byte)0;
+        }
+
+        private static byte* MethodGetReturnSignature(IMetaDataImport mdi, uint tk, out byte* pEnd)
+        {
+            const byte ELEMENT_TYPE_CMOD_REQD = 0x1F;
+            const byte ELEMENT_TYPE_CMOD_OPT = 0x20;
+
+            uint cbSig;
+            byte* pSig;
+            mdi.GetMethodProps(tk, IntPtr.Zero, IntPtr.Zero, 0, IntPtr.Zero, IntPtr.Zero, (IntPtr)(&pSig), (IntPtr)(&cbSig), IntPtr.Zero, IntPtr.Zero);
+
+            if (pSig == null || cbSig == 0)
+            {
+                pEnd = null;
+                return null;
+            }
+
+            pEnd = pSig + cbSig;
+
+            byte flags = *pSig++;
+
+            if ((flags & (byte)CorCallingConvention.IMAGE_CEE_CS_CALLCONV_GENERIC) != 0)
+            {
+                // generic parameters count
+                CorSigUncompressData(ref pSig);
+            }
+
+            // parameters count
+            CorSigUncompressData(ref pSig);
+
+            // custom modifiers on the return type
+            while (pSig < pEnd && (*pSig == ELEMENT_TYPE_CMOD_REQD || *pSig == ELEMENT_TYPE_CMOD_OPT))
+            {
+                pSig++;
+                CorSigUncompressData(ref pSig);
+            }
+
+            return pSig;
+        }
+
+        /// <summary>
+        /// Returns a TypeRef's full name in Cecil format ("Namespace.Outer/Inner"), matching the class
+        /// names stored in the pdbx.
+        /// </summary>
+        public static string TypeRefGetFullName(IMetaDataImport mdi, uint tr)
+        {
+            uint tkResolutionScope;
+            uint chName;
+
+            mdi.GetTypeRefProps(tr, (IntPtr)(&tkResolutionScope), IntPtr.Zero, 0, (IntPtr)(&chName));
+
+            if (chName == 0)
+            {
+                return null;
+            }
+
+            char* szName = stackalloc char[(int)chName];
+
+            mdi.GetTypeRefProps(tr, IntPtr.Zero, (IntPtr)szName, chName, (IntPtr)(&chName));
+
+            // chName includes the terminating null
+            string name = new string(szName, 0, (int)chName - 1);
+
+            if (TypeFromToken(tkResolutionScope) == (uint)CorTokenType.mdtTypeRef)
+            {
+                // nested type: the resolution scope is the enclosing type
+                string enclosingName = TypeRefGetFullName(mdi, tkResolutionScope);
+
+                return enclosingName == null ? null : enclosingName + "/" + name;
+            }
+
+            return name;
+        }
+
+        /// <summary>
+        /// Returns the name of the assembly a TypeRef points into, or null when its scope isn't an AssemblyRef.
+        /// </summary>
+        public static string TypeRefGetAssemblyName(IMetaDataImport mdi, uint tr)
+        {
+            uint tkResolutionScope;
+            uint chName;
+
+            mdi.GetTypeRefProps(tr, (IntPtr)(&tkResolutionScope), IntPtr.Zero, 0, (IntPtr)(&chName));
+
+            if (TypeFromToken(tkResolutionScope) == (uint)CorTokenType.mdtTypeRef)
+            {
+                // nested type: the enclosing type holds the assembly scope
+                return TypeRefGetAssemblyName(mdi, tkResolutionScope);
+            }
+
+            if (TypeFromToken(tkResolutionScope) != (uint)CorTokenType.mdtAssemblyRef
+                || !(mdi is IMetaDataAssemblyImport mdai))
+            {
+                return null;
+            }
+
+            mdai.GetAssemblyRefProps(tkResolutionScope, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 0, (IntPtr)(&chName), IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+
+            if (chName == 0)
+            {
+                return null;
+            }
+
+            char* szName = stackalloc char[(int)chName];
+
+            mdai.GetAssemblyRefProps(tkResolutionScope, IntPtr.Zero, IntPtr.Zero, (IntPtr)szName, chName, (IntPtr)(&chName), IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+
+            // chName includes the terminating null
+            return new string(szName, 0, (int)chName - 1);
         }
 
         //need to parse localsig -- need to parse IL to get locals sig??!

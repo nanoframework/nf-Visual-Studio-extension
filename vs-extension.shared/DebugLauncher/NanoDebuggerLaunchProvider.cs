@@ -7,7 +7,6 @@ using System.ComponentModel.Composition;
 using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
-using CommunityToolkit.Mvvm.DependencyInjection;
 using Microsoft.VisualStudio.ProjectSystem;
 using Microsoft.VisualStudio.ProjectSystem.Debug;
 using Microsoft.VisualStudio.ProjectSystem.VS.Debug;
@@ -31,7 +30,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         {
             // get details about assembly
             _informationalVersionAttribute = Attribute.GetCustomAttribute(
-                Assembly.GetExecutingAssembly(),
+                System.Reflection.Assembly.GetExecutingAssembly(),
                 typeof(AssemblyInformationalVersionAttribute))
                 as AssemblyInformationalVersionAttribute;
         }
@@ -44,18 +43,23 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             // output information about assembly running this to help debugging
             MessageCentre.InternalErrorWriteLine($"Launching debugger provider from v{_informationalVersionAttribute.InformationalVersion}");
 
-            if (Ioc.Default.GetService<DeviceExplorerViewModel>().SelectedDevice != null)
-            {
-                var deployDeviceName = Ioc.Default.GetService<DeviceExplorerViewModel>().SelectedDevice.Description;
+            using TelemetryOperation telemetry = ExtensionTelemetry.StartOperation("debug.launch");
+            telemetry.SetProperty("no_debug", launchOptions.HasFlag(DebugLaunchOptions.NoDebug));
 
-                // get device
-                var device = Ioc.Default.GetService<DeviceExplorerViewModel>().SelectedDevice;
+            // get device selected in Device Explorer
+            var device = NanoFrameworkPackage.DeviceExplorerViewModel.SelectedDevice;
+
+            if (device != null)
+            {
+                var deployDeviceName = device.Description;
+
+                telemetry.SetProperties(ExtensionTelemetry.DeviceProperties(device));
 
                 var exclusiveAccess = GlobalExclusiveDeviceAccess.TryGet(device, ExclusiveAccessTimeout);
                 if (exclusiveAccess is null)
                 {
 #pragma warning disable S112 // OK to use Exception here
-                    throw new Exception($"Can't get access to {deployDeviceName}, another application is using the device!");
+                    throw telemetry.CompleteWith("NoExclusiveAccess", new Exception($"Can't get access to {deployDeviceName}, another application is using the device!"));
 #pragma warning restore S112 // General exceptions should never be thrown            
                 }
                 else
@@ -71,12 +75,10 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                         }
 
                         // update stack trace processing option
-                        device.DebugEngine.NoStackTraceInExceptions = !NanoFrameworkPackage.DebuggingOptions.ProcessStackTraceOption;
+                        device.DebugEngine.NoStackTraceInExceptions = !NanoSettings.ProcessStackTrace;
 
                         // make sure that the device is connected
-                        if (device.DebugEngine.Connect(
-                                    false,
-                                    true))
+                        if (NetworkDeviceAuthentication.Run(device, () => device.DebugEngine.Connect(false, true)))
                         {
                             string commandLine = await GetCommandLineForLaunchAsync();
                             commandLine = string.Format("{0} \"{1}{2}\"", commandLine, CorDebugProcess.DeployDeviceName, deployDeviceName);
@@ -87,14 +89,23 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                                 Arguments = commandLine,
                                 LaunchOperation = DebugLaunchOperation.CreateProcess,
                                 PortSupplierGuid = DebugPortSupplier.PortSupplierGuid,
-                                PortName = NanoFrameworkPackage.NanoDeviceCommService.Device.Description,
+                                PortName = deployDeviceName,
                                 Project = VsHierarchy,
                                 LaunchDebugEngineGuid = CorDebug.EngineGuid
                             };
 
                             stopDebugEngine = false;
+
+                            telemetry.Complete(TelemetryOperation.ResultOk);
+
                             return new IDebugLaunchSettings[] { settings };
                         }
+                    }
+                    catch (Exception ex)
+                    {
+                        telemetry.Fail(ex, "debug.launch");
+
+                        throw;
                     }
                     finally
                     {
@@ -110,13 +121,13 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                 }
 
 #pragma warning disable S112 // OK to use Exception here
-                throw new Exception($"Can't connect to {deployDeviceName}!");
+                throw telemetry.CompleteWith("NotConnecting", new Exception($"Can't connect to {deployDeviceName}!"));
 #pragma warning restore S112 // General exceptions should never be thrown            
             }
             else
             {
 #pragma warning disable S112 // OK to use Exception here
-                throw new Exception("There is no device selected. Please select a device in Device Explorer tool window.");
+                throw telemetry.CompleteWith("NoDevice", new Exception("There is no device selected. Please select a device in Device Explorer tool window."));
 #pragma warning restore S112 // General exceptions should never be thrown            
             }
         }

@@ -8,8 +8,11 @@ using CorDebugInterop;
 using Microsoft.VisualStudio.Debugger.Interop;
 using Microsoft.VisualStudio.OLE.Interop;
 using nanoFramework.Tools.Debugger;
+using nanoFramework.Tools.Debugger.WireProtocol;
 using System;
 using System.Collections;
+using System.Linq;
+using System.Text.RegularExpressions;
 using System.Runtime.InteropServices;
 
 namespace nanoFramework.Tools.VisualStudio.Extension
@@ -141,23 +144,30 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
             MessageCentre.StartProgressMessage(String.Format(Resources.ResourceStrings.StartDeviceSearch, deviceName, eachSecondRetryMaxCount));
 
-            CorDebugProcess process = InternalGetDeviceProcess(deviceName);
-            if (process != null)
-                return process;
+            CorDebugProcess process = null;
 
-            if (eachSecondRetryMaxCount < 0) eachSecondRetryMaxCount = 0;
-
-            for (int i = 0; i < eachSecondRetryMaxCount && process == null; i++)
+            try
             {
-                System.Threading.Thread.Sleep(1000);
                 process = InternalGetDeviceProcess(deviceName);
-            }
 
-            MessageCentre.StopProgressMessage(String.Format((process == null) 
-                                                                    ? Resources.ResourceStrings.DeviceFound
-                                                                    : Resources.ResourceStrings.DeviceNotFound,
-                                                                  deviceName));
-            return process;            
+                if (eachSecondRetryMaxCount < 0) eachSecondRetryMaxCount = 0;
+
+                for (int i = 0; i < eachSecondRetryMaxCount && process == null; i++)
+                {
+                    System.Threading.Thread.Sleep(1000);
+                    process = InternalGetDeviceProcess(deviceName);
+                }
+
+                return process;
+            }
+            finally
+            {
+                // stops the progress on every exit: found at once, found after retrying, not found or an exception
+                MessageCentre.StopProgressMessage(String.Format((process != null)
+                                                                        ? Resources.ResourceStrings.DeviceFound
+                                                                        : Resources.ResourceStrings.DeviceNotFound,
+                                                                      deviceName));
+            }
         }
         
         public CorDebugProcess GetDeviceProcess(string deviceName)
@@ -185,13 +195,42 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                 }
             }
 
-            // TODO
-            //if(m_portFilter == PortFilter.TcpIp && process == null)
-            //{
-            //    process = EnsureProcess(PortDefinition.CreateInstanceForTcp(deviceName));                
-            //}
-                            
+            if (process == null)
+            {
+                // a network device is found from its name, it has to be in the list of devices found by discovery
+                NanoDeviceBase networkDevice = GetNetworkDevice(deviceName);
+
+                if (networkDevice != null)
+                {
+                    process = EnsureProcess(networkDevice);
+                }
+            }
+
             return process;
+        }
+
+        // the device for a name with the address of a network device, e.g. tcpip://192.168.1.20:26000
+        // network devices only exist when discovery lists them, so it has to be there already
+        private static NanoDeviceBase GetNetworkDevice(string deviceName)
+        {
+            Match match = Regex.Match(deviceName, @"tcpip://\S+", RegexOptions.IgnoreCase);
+
+            if (!match.Success)
+            {
+                return null;
+            }
+
+            NanoDeviceBase device = NanoFrameworkPackage.NanoDeviceCommService.DebugClient.NanoFrameworkDevices
+                .FirstOrDefault(d => d.Transport == TransportType.TcpIp
+                                     && string.Equals(d.ConnectionId, match.Value, StringComparison.OrdinalIgnoreCase));
+
+            if (device is null)
+            {
+                MessageCentre.InternalErrorWriteLine(
+                    $"The network device {match.Value} isn't in the list of devices. Network devices are listed when they announce themselves, check that it is powered, on the same network and that \"Find network devices\" is enabled in Tools > Options > .NET nanoFramework > General.");
+            }
+
+            return device;
         }
 
         public string GetDeviceName(NanoDeviceBase device)

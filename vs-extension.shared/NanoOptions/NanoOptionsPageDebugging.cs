@@ -4,14 +4,14 @@
 ////
 
 using System.ComponentModel;
-using CommunityToolkit.Mvvm.DependencyInjection;
-using Microsoft.VisualStudio.Shell;
-using nanoFramework.Tools.VisualStudio.Extension.ToolWindow.ViewModel;
 using Commands = nanoFramework.Tools.Debugger.WireProtocol.Commands;
 
 namespace nanoFramework.Tools.VisualStudio.Extension
 {
-    public class NanoOptionsPageDebugging : DialogPage
+    /// <summary>
+    /// Tools › Options › .NET nanoFramework › Debugging.
+    /// </summary>
+    public class NanoOptionsPageDebugging : NanoOptionsPage
     {
         [Category("General Output Settings")]
         [DisplayName("Process Stack Trace")]
@@ -19,33 +19,33 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         [DefaultValue(true)]
         public bool ProcessStackTraceOption { get; set; } = true;
 
-        public override void SaveSettingsToStorage()
+        protected override void LoadSettings()
         {
-            base.SaveSettingsToStorage();
+            ProcessStackTraceOption = NanoSettings.ProcessStackTrace;
+        }
 
-            try
+        protected override void SaveSettings()
+        {
+            NanoSettings.ProcessStackTrace = ProcessStackTraceOption;
+        }
+
+        protected override void OnSettingsSaved()
+        {
+            // update execution conditions in nano device if there is a debug session active
+            var device = NanoFrameworkPackage.DeviceExplorerViewModel?.SelectedDevice;
+
+            if (device?.DebugEngine != null
+                && device.DebugEngine.IsRunning)
             {
-                // update execution conditions in nano device if there is a debug session active
-                var device = Ioc.Default.GetService<DeviceExplorerViewModel>().SelectedDevice;
-
-                if (device?.DebugEngine != null
-                    && device.DebugEngine.IsRunning)
+                // update execution mode according to option
+                if (ProcessStackTraceOption)
                 {
-                    // update execution mode according to option
-                    if (ProcessStackTraceOption)
-                    {
-                        _ = device.DebugEngine.SetExecutionMode(0, Commands.DebuggingExecutionChangeConditions.State.NoStackTraceInExceptions);
-                    }
-                    else
-                    {
-                        _ = device.DebugEngine.SetExecutionMode(Commands.DebuggingExecutionChangeConditions.State.NoStackTraceInExceptions, 0);
-                    }
+                    _ = device.DebugEngine.SetExecutionMode(0, Commands.DebuggingExecutionChangeConditions.State.NoStackTraceInExceptions);
                 }
-            }
-            catch
-            {
-                // don't care about any exception here
-                // it's OK to fail silently as we need to make sure that the settings are saved
+                else
+                {
+                    _ = device.DebugEngine.SetExecutionMode(Commands.DebuggingExecutionChangeConditions.State.NoStackTraceInExceptions, 0);
+                }
             }
         }
     }

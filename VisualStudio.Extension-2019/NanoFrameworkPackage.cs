@@ -12,9 +12,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
-using CommunityToolkit.Mvvm.DependencyInjection;
 using Microsoft;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.VisualStudio.ProjectSystem.VS;
 using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
@@ -34,6 +32,21 @@ using Task = System.Threading.Tasks.Task;
                                 PossibleProjectExtensions = NanoCSharpProjectUnconfigured.ProjectExtension,
                                 Capabilities = NanoCSharpProjectUnconfigured.UniqueCapability
                                 )]
+
+// binding redirects for the telemetry dependencies, see REAME-BEFORE-UPDATE-REFS.txt before changing these or the package versions
+[assembly: ProvideBindingRedirection(AssemblyName = "Microsoft.Extensions.Configuration.Abstractions", PublicKeyToken = "adb9793829ddae60", OldVersionLowerBound = "10.0.0.0", OldVersionUpperBound = "10.0.0.3", NewVersion = "10.0.0.3")]
+[assembly: ProvideBindingRedirection(AssemblyName = "Microsoft.Extensions.DependencyInjection", PublicKeyToken = "adb9793829ddae60", OldVersionLowerBound = "10.0.0.0", OldVersionUpperBound = "10.0.0.3", NewVersion = "10.0.0.3")]
+[assembly: ProvideBindingRedirection(AssemblyName = "Microsoft.Extensions.DependencyInjection.Abstractions", PublicKeyToken = "adb9793829ddae60", OldVersionLowerBound = "10.0.0.0", OldVersionUpperBound = "10.0.0.3", NewVersion = "10.0.0.3")]
+[assembly: ProvideBindingRedirection(AssemblyName = "Microsoft.Extensions.Diagnostics.Abstractions", PublicKeyToken = "adb9793829ddae60", OldVersionLowerBound = "10.0.0.0", OldVersionUpperBound = "10.0.0.3", NewVersion = "10.0.0.3")]
+[assembly: ProvideBindingRedirection(AssemblyName = "Microsoft.Extensions.Hosting.Abstractions", PublicKeyToken = "adb9793829ddae60", OldVersionLowerBound = "10.0.0.0", OldVersionUpperBound = "10.0.0.3", NewVersion = "10.0.0.3")]
+[assembly: ProvideBindingRedirection(AssemblyName = "Microsoft.Extensions.Logging.Abstractions", PublicKeyToken = "adb9793829ddae60", OldVersionLowerBound = "10.0.0.0", OldVersionUpperBound = "10.0.0.3", NewVersion = "10.0.0.3")]
+[assembly: ProvideBindingRedirection(AssemblyName = "Microsoft.Extensions.Options", PublicKeyToken = "adb9793829ddae60", OldVersionLowerBound = "10.0.0.0", OldVersionUpperBound = "10.0.0.3", NewVersion = "10.0.0.3")]
+[assembly: ProvideBindingRedirection(AssemblyName = "Microsoft.Extensions.Primitives", PublicKeyToken = "adb9793829ddae60", OldVersionLowerBound = "10.0.0.0", OldVersionUpperBound = "10.0.0.3", NewVersion = "10.0.0.3")]
+[assembly: ProvideBindingRedirection(AssemblyName = "System.Diagnostics.DiagnosticSource", PublicKeyToken = "cc7b13ffcd2ddd51", OldVersionLowerBound = "10.0.0.0", OldVersionUpperBound = "10.0.0.3", NewVersion = "10.0.0.3")]
+[assembly: ProvideBindingRedirection(AssemblyName = "System.Text.Encodings.Web", PublicKeyToken = "cc7b13ffcd2ddd51", OldVersionLowerBound = "9.0.0.0", OldVersionUpperBound = "10.0.0.3", NewVersion = "10.0.0.3")]
+[assembly: ProvideBindingRedirection(AssemblyName = "System.Text.Json", PublicKeyToken = "cc7b13ffcd2ddd51", OldVersionLowerBound = "9.0.0.0", OldVersionUpperBound = "10.0.0.3", NewVersion = "10.0.0.3")]
+[assembly: ProvideBindingRedirection(AssemblyName = "System.Memory", PublicKeyToken = "cc7b13ffcd2ddd51", OldVersionLowerBound = "4.0.1.2", OldVersionUpperBound = "4.0.5.0", NewVersion = "4.0.5.0")]
+[assembly: ProvideBindingRedirection(AssemblyName = "System.Threading.Tasks.Extensions", PublicKeyToken = "cc7b13ffcd2ddd51", OldVersionLowerBound = "4.2.1.0", OldVersionUpperBound = "4.2.4.0", NewVersion = "4.2.4.0")]
 
 namespace nanoFramework.Tools.VisualStudio.Extension
 {
@@ -55,6 +68,8 @@ namespace nanoFramework.Tools.VisualStudio.Extension
     /// </para>
     /// </remarks>
     [PackageRegistration(AllowsBackgroundLoading = true, RegisterUsing = RegistrationMethod.CodeBase, UseManagedResourcesOnly = true)]
+    // the telemetry dependencies (OpenTelemetry, Azure Monitor exporter) are newer than the ones Visual Studio ships, load them from the extension folder
+    [ProvideBindingPath]
     // info that shown on extension catalog
     [Description("Visual Studio 2019 extension for nanoFramework. Enables creating C# Solutions to be deployed to a target board and provides debugging tools.")]
     // menu for ToolWindow
@@ -485,6 +500,12 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         #endregion
 
         /// <summary>
+        /// The Device Explorer view model, created when the package is initialized.
+        /// To be used by providers and other classes in the package.
+        /// </summary>
+        public static DeviceExplorerViewModel DeviceExplorerViewModel { get; private set; }
+
+        /// <summary>
         /// Provides direct access to <see cref="INanoDeviceCommService"/> service.
         /// To be used by providers and other classes in the package.
         /// </summary>
@@ -579,6 +600,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         /// <returns>A task representing the async work of package initialization, or an already completed task if there is none. Do not return null from this method.</returns>
         protected override async Task InitializeAsync(CancellationToken cancellationToken, IProgress<ServiceProgressData> progress)
         {
+            TelemetryStartup.Initialize();
 
             // make sure "our" key exists and it's writable
             s_instance.UserRegistryRoot.CreateSubKey(EXTENSION_SUBKEY, true);
@@ -586,13 +608,8 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             AddService(typeof(NanoDeviceCommService), CreateNanoDeviceCommServiceAsync);
             AddService(typeof(VirtualDeviceService), CreateVirtualDeviceManagerServiceAsync);
 
-            // Configure IoC container
-            Ioc.Default.ConfigureServices(
-                new ServiceCollection()
-                .AddSingleton<DeviceExplorerViewModel>()
-                .BuildServiceProvider());
-
-            Ioc.Default.GetService<DeviceExplorerViewModel>().Package = this;
+            // the Device Explorer view model is owned by the package
+            DeviceExplorerViewModel = new DeviceExplorerViewModel { Package = this };
 
             await MessageCentre.InitializeAsync(this, ".NET nanoFramework Extension");
 
@@ -606,6 +623,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
             await DeviceExplorerCommand.InitializeAsync(this);
             VirtualDeviceService.InitVirtualDeviceAsync().FireAndForget();
+            TelemetryStartup.OnPackageLoadedAsync(this).FireAndForget();
         }
 
         #endregion
@@ -673,6 +691,8 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             if (canClose)
             {
                 VirtualDeviceService?.StopVirtualDevice(true);
+
+                TelemetryStartup.Shutdown();
             }
 
             return res;

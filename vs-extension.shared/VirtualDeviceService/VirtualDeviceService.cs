@@ -12,11 +12,10 @@ using System.Threading;
 using System.Threading.Tasks;
 using CliWrap;
 using CliWrap.Buffered;
-using CommunityToolkit.Mvvm.Messaging;
 using Microsoft;
 using Microsoft.VisualStudio.Shell;
+using nanoFramework.Tools.Debugger.PortTcpIp;
 using Newtonsoft.Json;
-using static nanoFramework.Tools.VisualStudio.Extension.ToolWindow.ViewModel.DeviceExplorerViewModel.Messages;
 using Task = System.Threading.Tasks.Task;
 
 namespace nanoFramework.Tools.VisualStudio.Extension
@@ -31,6 +30,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         private readonly IAsyncServiceProvider _serviceProvider;
         private Process _nanoClrProcess = null;
         private INanoDeviceCommService _nanoDeviceCommService;
+        private int _runningOperations;
 
         /// <summary>
         /// Gets a value reporting if nanoclr tool is installed.
@@ -53,6 +53,16 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         /// </remarks>
         public bool CanStartStopVirtualDevice { get; private set; } = true;
 
+        /// <summary>
+        /// Gets a value indicating if the nanoclr tool is being installed or updated, or the virtual device is being started.
+        /// </summary>
+        public bool IsOperationRunning => Volatile.Read(ref _runningOperations) > 0;
+
+        /// <summary>
+        /// Raised when <see cref="IsOperationRunning"/> or <see cref="VirtualDeviceIsRunning"/> may have changed. Can be raised on any thread.
+        /// </summary>
+        public event EventHandler StateChanged;
+
         public VirtualDeviceService(IAsyncServiceProvider provider)
         {
             _serviceProvider = provider;
@@ -65,36 +75,43 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                 _nanoDeviceCommService = await _serviceProvider.GetServiceAsync(typeof(NanoDeviceCommService)) as INanoDeviceCommService;
                 Assumes.Present(_nanoDeviceCommService);
 
-                if (NanoFrameworkPackage.SettingVirtualDeviceEnable)
+                if (NanoSettings.VirtualDeviceEnabled)
                 {
                     // wait a little bit to allow other services to load
                     await Task.Delay(5_000);
 
-                    // can't start/stop virtual device during install
-                    CanStartStopVirtualDevice = false;
+                    BeginOperation();
 
-                    // take care of installing/updating nanoclr tool
-                    InstallNanoClrTool();
-
-                    if (NanoClrIsInstalled
-                        && NanoFrameworkPackage.SettingVirtualDeviceAutoUpdateNanoClrImage)
+                    try
                     {
-                        // update nanoCLR image
-                        UpdateNanoClr();
+                        // can't start/stop virtual device during install
+                        CanStartStopVirtualDevice = false;
+
+                        // take care of installing/updating nanoclr tool
+                        InstallNanoClrTool();
+
+                        if (NanoClrIsInstalled
+                            && NanoSettings.VirtualDeviceAutoUpdateNanoClr)
+                        {
+                            // update nanoCLR image
+                            UpdateNanoClr();
+                        }
+
+                        // start virtual device
+                        await StartVirtualDeviceAsync(false, "startup");
+
+                        if (!NanoSettings.DeviceWatchersDisabled)
+                        {
+                            RescanDevices();
+                        }
                     }
-
-                    // start virtual device
-                    await StartVirtualDeviceAsync(false);
-
-                    if (!NanoFrameworkPackage.OptionDisableDeviceWatchers)
+                    finally
                     {
-                        _nanoDeviceCommService.DebugClient.ReScanDevices();
+                        // OK to start/stop virtual device
+                        CanStartStopVirtualDevice = true;
 
-                        MessageCentre.StartProgressMessage(MessageCentre.MessageStartSearchingDevices);
+                        EndOperation();
                     }
-
-                    // OK to start/stop virtual device
-                    CanStartStopVirtualDevice = true;
                 }
 
             });
@@ -104,10 +121,24 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         {
             MessageCentre.InternalErrorWriteLine($"VirtualDevice: Install/update nanoclr tool");
 
+            using TelemetryOperation telemetry = ExtensionTelemetry.StartOperation("nanoclr.install");
+
             // signal install/update ongoing
-            WeakReferenceMessenger.Default.Send(new VirtualDeviceOperationExecutingMessage(true));
+            BeginOperation();
 
+            try
+            {
+                InstallOrUpdateNanoClrTool(telemetry);
+            }
+            finally
+            {
+                // signal install/update completed
+                EndOperation();
+            }
+        }
 
+        private void InstallOrUpdateNanoClrTool(TelemetryOperation telemetry)
+        {
             // get installed tool version (if installed)
             var cmd = Cli.Wrap("nanoclr")
                 .WithArguments("--help")
@@ -136,6 +167,8 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                             MessageCentre.InternalErrorWriteLine($"VirtualDevice: Running v{regexResult.Groups["version"].Value}");
                             MessageCentre.OutputVirtualDeviceMessage($"Running nanoclr v{regexResult.Groups["version"].Value}");
 
+                            telemetry.SetProperty("nanoclr_version", regexResult.Groups["version"].Value);
+
                             // compose version
                             Version installedVersion = new Version(regexResult.Groups[1].Value);
 
@@ -155,6 +188,10 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                                 // need to update
                                 performInstallUpdate = true;
                             }
+                            else
+                            {
+                                telemetry.Complete("UpToDate", true);
+                            }
                         }
                         else
                         {
@@ -168,6 +205,14 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                     // nanoclr doesn't seem to be installed
                     performInstallUpdate = true;
                     NanoClrIsInstalled = false;
+
+                    telemetry.SetProperty("was_installed", false);
+                }
+                catch (Exception ex)
+                {
+                    telemetry.Fail(ex, "nanoclr.install");
+
+                    throw;
                 }
                 finally
                 {
@@ -190,7 +235,18 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                     // can't start/stop virtual device during install
                     CanStartStopVirtualDevice = false;
 
-                    var cliResult = await cmd.ExecuteBufferedAsync(cts1.Token);
+                    BufferedCommandResult cliResult;
+
+                    try
+                    {
+                        cliResult = await cmd.ExecuteBufferedAsync(cts1.Token);
+                    }
+                    catch (Exception ex)
+                    {
+                        telemetry.Fail(ex, "nanoclr.install");
+
+                        throw;
+                    }
 
                     if (cliResult.ExitCode == 0)
                     {
@@ -200,7 +256,11 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                         {
                             MessageCentre.InternalErrorWriteLine($"VirtualDevice: Install/update successful. Running v{regexResult.Groups["version"].Value}");
                             MessageCentre.OutputVirtualDeviceMessage($"Running nanoclr v{regexResult.Groups["version"].Value}");
+
+                            telemetry.SetProperty("nanoclr_version", regexResult.Groups["version"].Value);
                         }
+
+                        telemetry.Complete(NanoClrIsInstalled ? "Updated" : "Installed", true);
                     }
                     else
                     {
@@ -209,6 +269,10 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
                         MessageCentre.OutputVirtualDeviceMessage($"ERROR: failed to install/update nanoclr. Exit code {cliResult.ExitCode}");
 
+                        telemetry
+                            .SetProperty("exit_code", cliResult.ExitCode)
+                            .Complete(TelemetryOperation.ResultFailed);
+
                         NanoClrIsInstalled = false;
                     }
 
@@ -216,9 +280,6 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                     CanStartStopVirtualDevice = true;
                 });
             }
-
-            // signal install/update completed
-            WeakReferenceMessenger.Default.Send(new VirtualDeviceOperationExecutingMessage(false));
         }
 
         public void UpdateNanoClr()
@@ -230,12 +291,25 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             // setup cancellation token with a timeout of 1 minute
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
 
+            using TelemetryOperation telemetry = ExtensionTelemetry.StartOperation("nanoclr.update");
+
             ThreadHelper.JoinableTaskFactory.Run(async delegate
             {
                 // can't start/stop virtual device during install
                 CanStartStopVirtualDevice = false;
 
-                var cliResult = await cmd.ExecuteBufferedAsync(cts.Token);
+                BufferedCommandResult cliResult;
+
+                try
+                {
+                    cliResult = await cmd.ExecuteBufferedAsync(cts.Token);
+                }
+                catch (Exception ex)
+                {
+                    telemetry.Fail(ex, "nanoclr.update");
+
+                    throw;
+                }
 
                 if (cliResult.ExitCode == 0)
                 {
@@ -245,10 +319,18 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                     {
                         MessageCentre.InternalErrorWriteLine($"VirtualDevice: updated nanoCLR image to v{regexResult.Groups["version"].Value}");
                         MessageCentre.OutputVirtualDeviceMessage($"Updated nanoCLR image to v{regexResult.Groups["version"].Value}");
+
+                        telemetry.SetProperty("clr_image_version", regexResult.Groups["version"].Value);
                     }
+
+                    telemetry.Complete(TelemetryOperation.ResultOk);
                 }
                 else
                 {
+                    telemetry
+                        .SetProperty("exit_code", cliResult.ExitCode)
+                        .Complete(TelemetryOperation.ResultFailed);
+
                     MessageCentre.InternalErrorWriteLine($"VirtualDevice: failed to update the nanoCLR image");
                     MessageCentre.OutputVirtualDeviceMessage("ERROR: failed to update the nanoCLR image");
                 }
@@ -364,9 +446,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                             MessageCentre.OutputVirtualDeviceMessage("");
 
                             // rescan devices
-                            _nanoDeviceCommService.DebugClient.ReScanDevices();
-
-                            MessageCentre.StartProgressMessage(MessageCentre.MessageStartSearchingDevices);
+                            RescanDevices();
                         }
                         catch
                         {
@@ -378,6 +458,8 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                         _nanoClrProcess = null;
                     }
                 });
+
+                StateChanged?.Invoke(this, EventArgs.Empty);
             }
             else
             {
@@ -385,85 +467,113 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             }
         }
 
-        public async Task<bool> StartVirtualDeviceAsync(bool rescanDevices)
+        public async Task<bool> StartVirtualDeviceAsync(bool rescanDevices, string trigger)
         {
             bool firstPassRunning = true;
 
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(CancellationToken.None);
 
+            using TelemetryOperation telemetry = ExtensionTelemetry.StartOperation("virtualdevice.start")
+                .SetProperty("trigger", trigger)
+                .SetProperty("custom_clr_instance", NanoSettings.VirtualDeviceUseLocalNanoClr);
+
             // signal start operation
-            WeakReferenceMessenger.Default.Send(new VirtualDeviceOperationExecutingMessage(true));
+            BeginOperation();
 
             MessageCentre.InternalErrorWriteLine($"VirtualDevice: Attempting to start virtual device");
 
-            if (_nanoClrProcess != null)
-            {
-                // this shouldn't happen, still...
-
-                _nanoClrProcess.OutputDataReceived -= nanoClrProcess_OutputDataReceived;
-                _nanoClrProcess.Exited -= VirtualDeviceProcess_Exited;
-
-                _nanoClrProcess.Kill();
-
-                _nanoClrProcess = null;
-            }
-
             try
             {
-                // check virtual serial ports
-                var listOfVirtualSerialPorts = ListVirtualSerialPorts();
-
-                MessageCentre.InternalErrorWriteLine($"VirtualDevice: Virtual Serial Ports listed");
-
-                if (listOfVirtualSerialPorts.Contains("No virtual serial port pairs found.")
-                    || !listOfVirtualSerialPorts.Contains(NanoFrameworkPackage.SettingVirtualDevicePort))
+                if (_nanoClrProcess != null)
                 {
-                    MessageCentre.InternalErrorWriteLine($"VirtualDevice: Creating Virtual Serial Port");
+                    // this shouldn't happen, still...
 
-                    // no virtual ports installed or the specified COM port is not there
-                    var executionResult = CreateVirtualSerialPort(NanoFrameworkPackage.SettingVirtualDevicePort, out string executionLog);
+                    _nanoClrProcess.OutputDataReceived -= nanoClrProcess_OutputDataReceived;
+                    _nanoClrProcess.Exited -= VirtualDeviceProcess_Exited;
 
-                    var regexResult = Regex.Match(executionLog, "(?>Creating a new Virtual Bridge )(?'comport'COM\\d{1,3})(?>:COM\\d{1,3})");
-                    if (!executionResult || !regexResult.Success)
-                    {
-                        // failed to create virtual device
+                    _nanoClrProcess.Kill();
 
-                        MessageCentre.InternalErrorWriteLine($"VirtualDevice: Failed to create Virtual Serial Port");
-
-                        // report this and suggest an alternative
-                        MessageCentre.OutputVirtualDeviceMessage("**********************************************");
-                        MessageCentre.OutputVirtualDeviceMessage("*** Failed to create Virtual Serial Device ***");
-                        MessageCentre.OutputVirtualDeviceMessage("**********************************************");
-                        MessageCentre.OutputVirtualDeviceMessage("");
-                        MessageCentre.OutputVirtualDeviceMessage($"Please run this at a command prompt: 'nanoclr virtualserial --create {regexResult.Groups["comport"].Value}'");
-                        MessageCentre.OutputVirtualDeviceMessage($"Then update the Serial Port input in the Virtual Device tab in the Settings dialog with {regexResult.Groups["comport"].Value}");
-                        MessageCentre.OutputVirtualDeviceMessage("");
-
-                        // done here
-                        return false;
-                    }
-
-                    MessageCentre.InternalErrorWriteLine($"VirtualDevice: Virtual Serial Port created successfully");
-
-                    // store serial port name
-                    NanoFrameworkPackage.SettingVirtualDevicePort = regexResult.Groups["comport"].Value;
+                    _nanoClrProcess = null;
                 }
 
-                // sanity check for empty port name
-                if (string.IsNullOrEmpty(NanoFrameworkPackage.SettingVirtualDevicePort))
-                {
-                    MessageCentre.InternalErrorWriteLine($"VirtualDevice: Storing Virtual Serial Port information in settings");
+                bool useNetwork = NanoSettings.VirtualDeviceUsesNetwork;
 
-                    var regexResult = Regex.Match(listOfVirtualSerialPorts, @"(?'comport'COM\d{1,3})(?><->COM\d{1,3})");
-                    NanoFrameworkPackage.SettingVirtualDevicePort = regexResult.Groups["comport"].Value;
+                telemetry.SetProperty("network", useNetwork);
+
+                if (useNetwork)
+                {
+                    // the ports are checked in the settings, still...
+                    string settingsError = ValidateNetworkSettings();
+
+                    if (settingsError != null)
+                    {
+                        MessageCentre.InternalErrorWriteLine($"VirtualDevice: {settingsError}");
+                        MessageCentre.OutputVirtualDeviceMessage($"ERROR: {settingsError}");
+
+                        telemetry.Complete("InvalidNetworkSettings");
+
+                        return false;
+                    }
+                }
+                else
+                {
+                    // check virtual serial ports
+                    var listOfVirtualSerialPorts = ListVirtualSerialPorts();
+
+                    MessageCentre.InternalErrorWriteLine($"VirtualDevice: Virtual Serial Ports listed");
+
+                    if (listOfVirtualSerialPorts.Contains("No virtual serial port pairs found.")
+                        || !listOfVirtualSerialPorts.Contains(NanoSettings.VirtualDevicePort))
+                    {
+                        MessageCentre.InternalErrorWriteLine($"VirtualDevice: Creating Virtual Serial Port");
+
+                        // no virtual ports installed or the specified COM port is not there
+                        var executionResult = CreateVirtualSerialPort(NanoSettings.VirtualDevicePort, out string executionLog);
+
+                        var regexResult = Regex.Match(executionLog, "(?>Creating a new Virtual Bridge )(?'comport'COM\\d{1,3})(?>:COM\\d{1,3})");
+                        if (!executionResult || !regexResult.Success)
+                        {
+                            // failed to create virtual device
+
+                            MessageCentre.InternalErrorWriteLine($"VirtualDevice: Failed to create Virtual Serial Port");
+
+                            // report this and suggest an alternative
+                            MessageCentre.OutputVirtualDeviceMessage("**********************************************");
+                            MessageCentre.OutputVirtualDeviceMessage("*** Failed to create Virtual Serial Device ***");
+                            MessageCentre.OutputVirtualDeviceMessage("**********************************************");
+                            MessageCentre.OutputVirtualDeviceMessage("");
+                            MessageCentre.OutputVirtualDeviceMessage($"Please run this at a command prompt: 'nanoclr virtualserial --create {regexResult.Groups["comport"].Value}'");
+                            MessageCentre.OutputVirtualDeviceMessage($"Then set the Serial port in Tools > Options > {NanoFrameworkPackage.OptionsCategoryName} > Virtual Device to {regexResult.Groups["comport"].Value}");
+                            MessageCentre.OutputVirtualDeviceMessage("");
+
+                            telemetry.Complete("VirtualPortFailed");
+
+                            // done here
+                            return false;
+                        }
+
+                        MessageCentre.InternalErrorWriteLine($"VirtualDevice: Virtual Serial Port created successfully");
+
+                        // store serial port name
+                        NanoSettings.VirtualDevicePort = regexResult.Groups["comport"].Value;
+                    }
+
+                    // sanity check for empty port name
+                    if (string.IsNullOrEmpty(NanoSettings.VirtualDevicePort))
+                    {
+                        MessageCentre.InternalErrorWriteLine($"VirtualDevice: Storing Virtual Serial Port information in settings");
+
+                        var regexResult = Regex.Match(listOfVirtualSerialPorts, @"(?'comport'COM\d{1,3})(?><->COM\d{1,3})");
+                        NanoSettings.VirtualDevicePort = regexResult.Groups["comport"].Value;
+                    }
                 }
 
                 // check if we are to load a local nanoCLR instance
                 string nanoClrInstanceOption = string.Empty;
 
-                if (NanoFrameworkPackage.SettingLoadNanoClrInstance && !string.IsNullOrEmpty(NanoFrameworkPackage.SettingPathOfLocalNanoClrInstance))
+                if (NanoSettings.VirtualDeviceUseLocalNanoClr && !string.IsNullOrEmpty(NanoSettings.VirtualDeviceLocalNanoClrPath))
                 {
-                    nanoClrInstanceOption = $"--localinstance \"{NanoFrameworkPackage.SettingPathOfLocalNanoClrInstance}\"";
+                    nanoClrInstanceOption = $"--localinstance \"{NanoSettings.VirtualDeviceLocalNanoClrPath}\"";
                 }
 
                 MessageCentre.InternalErrorWriteLine($"VirtualDevice: Setting up process to run virtual device");
@@ -472,7 +582,11 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                 _nanoClrProcess = new Process();
 
                 _nanoClrProcess.StartInfo.FileName = "nanoclr";
-                _nanoClrProcess.StartInfo.Arguments = $"run --serialport {NanoFrameworkPackage.SettingVirtualDevicePort} {nanoClrInstanceOption} --waitfordebugger --loopafterexit --monitorparentpid {Process.GetCurrentProcess().Id}";
+                string transportOptions = useNetwork
+                    ? BuildNetworkOptions()
+                    : $"--serialport {NanoSettings.VirtualDevicePort}";
+
+                _nanoClrProcess.StartInfo.Arguments = $"run {transportOptions} {nanoClrInstanceOption} --waitfordebugger --loopafterexit --monitorparentpid {Process.GetCurrentProcess().Id}";
                 _nanoClrProcess.StartInfo.UseShellExecute = false;
                 _nanoClrProcess.StartInfo.CreateNoWindow = true;
                 _nanoClrProcess.StartInfo.RedirectStandardOutput = true;
@@ -521,6 +635,10 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                         // set handler for process exited
                         _nanoClrProcess.Exited += VirtualDeviceProcess_Exited;
 
+                        telemetry
+                            .SetProperty("retried", !firstPassRunning)
+                            .Complete(TelemetryOperation.ResultOk);
+
                         // done here
                         return true;
                     }
@@ -533,6 +651,10 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                 // failedToStart:
                 // hasn't started
                 MessageCentre.InternalErrorWriteLine($"VirtualDevice: Failed to start. Exit code was: {_nanoClrProcess.ExitCode}");
+
+                telemetry
+                    .SetProperty("exit_code", _nanoClrProcess.ExitCode)
+                    .Complete("StartFailed");
 
                 // check if this is failing because the serial port it's taken
                 if (_nanoClrProcess.ExitCode == NanoClrErrorInstanceAlreadyRunning
@@ -557,6 +679,8 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             }
             catch (Exception ex)
             {
+                telemetry.Fail(ex, "virtualdevice");
+
                 MessageCentre.InternalErrorWriteLine($"VirtualDevice: Failed to start. Exception was: {ex.Message}");
                 MessageCentre.OutputVirtualDeviceMessage("");
                 MessageCentre.OutputVirtualDeviceMessage("**************************************************");
@@ -567,16 +691,14 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             finally
             {
                 // signal start operation completed
-                WeakReferenceMessenger.Default.Send(new VirtualDeviceOperationExecutingMessage(false));
+                EndOperation();
 
                 // rescan devices, if start was successful and this wasn't requested to skip
                 if (_nanoClrProcess != null
                     && !_nanoClrProcess.HasExited
                     && rescanDevices)
                 {
-                    _nanoDeviceCommService.DebugClient.ReScanDevices();
-
-                    MessageCentre.StartProgressMessage(MessageCentre.MessageStartSearchingDevices);
+                    RescanDevices();
                 }
             }
 
@@ -593,6 +715,59 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             _nanoClrProcess.Exited -= VirtualDeviceProcess_Exited;
 
             _nanoClrProcess = null;
+
+            StateChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        // the options of nanoclr for the network transport, the virtual device doesn't require authentication
+        private static string BuildNetworkOptions() =>
+            $"--networkport {NanoSettings.VirtualDeviceNetworkPort} --broadcast {NanoSettings.VirtualDeviceDiscoveryPort}";
+
+        private static string ValidateNetworkSettings()
+        {
+            if (!NetworkDeviceAddress.IsValidPort(NanoSettings.VirtualDeviceNetworkPort))
+            {
+                return "the listener port of the virtual device has to be between 1 and 65535.";
+            }
+
+            if (!NetworkDeviceAddress.IsValidPort(NanoSettings.VirtualDeviceDiscoveryPort))
+            {
+                return "the discovery broadcast port of the virtual device has to be between 1 and 65535.";
+            }
+
+            return null;
+        }
+
+        // the search progress starts before the scan: the enumeration can complete before the call returns
+        private void RescanDevices()
+        {
+            MessageCentre.StartDeviceSearch();
+
+            try
+            {
+                _nanoDeviceCommService.DebugClient.ReScanDevices();
+            }
+            catch
+            {
+                // no enumeration will complete
+                MessageCentre.StopDeviceSearch();
+
+                throw;
+            }
+        }
+
+        private void BeginOperation()
+        {
+            Interlocked.Increment(ref _runningOperations);
+
+            StateChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        private void EndOperation()
+        {
+            Interlocked.Decrement(ref _runningOperations);
+
+            StateChanged?.Invoke(this, EventArgs.Empty);
         }
 
         private void nanoClrProcess_OutputDataReceived(object sender, DataReceivedEventArgs e)

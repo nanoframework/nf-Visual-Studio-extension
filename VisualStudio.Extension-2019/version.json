@@ -11,9 +11,7 @@
   },
   "semVer1NumericIdentifierPadding": 3,
   "publicReleaseRefSpec": [
-    "^refs/heads/main$",
-    "^refs/heads/v\\d+(?:\\.\\d+)?$",
-    "^refs/tags/$"
+    "^refs/heads/$"
   ],
   "cloudBuild": {
     "setVersionVariables": false,

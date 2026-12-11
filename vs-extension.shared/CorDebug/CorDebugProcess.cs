@@ -18,51 +18,51 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 {
     public class CorDebugProcess : ICorDebugController, ICorDebugProcess, ICorDebugProcess2, IDebugProcess2, IDebugProcessEx2, IDisposable
     {
-        CorDebug _corDebug;
-        Queue _events;
-        ArrayList _threads;
-        ArrayList _assemblies;
-        ArrayList _appDomains;
-        CorDebugAppDomain _appDomainCurrent;
-        string[] _assemblyPaths;
-        ArrayList _breakpoints;
-        Engine _engine;
-        bool _executionPaused;
-        AutoResetEvent _eventDispatch;
-        ManualResetEvent _eventExecutionPaused;
-        ManualResetEvent _eventProcessExited;
-        EventWaitHandle[] _eventsStopped;
-        uint _pid;
-        bool _fUpdateBreakpoints;
-        int _cStopped;
-        DebugPort _debugPort;
-        bool _fLaunched;       //whether the attach was from a launch (vs. an attach)
-        bool _terminating;
-        Utility.Kernel32.CreateThreadCallback _dummyThreadDelegate;
-        AutoResetEvent _dummyThreadEvent;
-        int _cEvalThreads;
-        Hashtable _tdBuiltin;
-        ScratchPadArea _scratchPad;
-        ulong _fakeAssemblyAddressNext;
-        object _syncTerminatingObject;
-        Thread _threadDispatch;
+        private CorDebug _corDebug;
+        private Queue _events;
+        private ArrayList _threads;
+        private ArrayList _assemblies;
+        private ArrayList _appDomains;
+        private CorDebugAppDomain _appDomainCurrent;
+        private string[] _assemblyPaths;
+        private ArrayList _breakpoints;
+        private Engine _engine;
+        private bool _executionPaused;
+        private AutoResetEvent _eventDispatch;
+        private ManualResetEvent _eventExecutionPaused;
+        private ManualResetEvent _eventProcessExited;
+        private EventWaitHandle[] _eventsStopped;
+        private uint _pid;
+        private bool _fUpdateBreakpoints;
+        private int _cStopped;
+        private DebugPort _debugPort;
+        private bool _fLaunched;       //whether the attach was from a launch (vs. an attach)
+        private bool _terminating;
+        private Utility.Kernel32.CreateThreadCallback _dummyThreadDelegate;
+        private AutoResetEvent _dummyThreadEvent;
+        private int _cEvalThreads;
+        private Hashtable _tdBuiltin;
+        private ScratchPadArea _scratchPad;
+        private ulong _fakeAssemblyAddressNext;
+        private object _syncTerminatingObject;
+        private Thread _threadDispatch;
 
-        const ulong c_fakeAddressStart = 0x100000000;
+        private const ulong c_fakeAddressStart = 0x100000000;
 
         /// <summary>
         /// Timeout to wait for device to be initialized mode
         /// </summary>
-        const int initDeviceWaitTimeout = 500;
+        private const int initDeviceWaitTimeout = 500;
 
         /// <summary>
         /// Sleep time between retries.
         /// </summary>
-        const int retrySleepTime = 500;
+        private const int retrySleepTime = 500;
 
         /// <summary>
         /// Max number of attempts to perform an operation.
         /// </summary>
-        const int maxOperationRetries = 5;
+        private const int maxOperationRetries = 5;
 
         public Guid GuidProcessId { get; }
 
@@ -82,7 +82,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             GC.SuppressFinalize(this);
         }
 
-        bool m_fDisposed = false;
+        private bool m_fDisposed = false;
 
         protected virtual void Dispose(bool disposing)
         {
@@ -155,7 +155,6 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             }
             catch
             {
-                // catch all as this can throw and we need to continue
             }
 
             if (!isProcess)
@@ -313,101 +312,102 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                 bool fSucceeded = false;
 
                 MessageCentre.StartProgressMessage(Resources.ResourceStrings.Rebooting);
-
-                // TODO
-                //if (_engine.PortDefinition is PortDefinition_Tcp)
-                //{
-                //    DetachFromEngine();
-                //}
-
-                for (int retry = 0; retry < maxOperationRetries; retry++)
+                try
                 {
-                    if (AttachToEngine() != null)
+
+                    // nothing special for a network device: when the device is rebooted, the engine closes the connection and
+                    // connects again (authenticating) by itself, which is what the retry loop below relies on to find it back
+
+                    for (int retry = 0; retry < maxOperationRetries; retry++)
                     {
-                        Thread.Yield();
-
-                        if (_engine.IsConnectedTonanoCLR)
+                        if (AttachToEngine() != null)
                         {
-                            currentExecutionMode = _engine.GetExecutionMode();
+                            Thread.Yield();
 
-                            if (currentExecutionMode.IsDeviceInInitializeState())
+                            if (_engine.IsConnectedTonanoCLR)
                             {
-                                MessageCentre.InternalErrorWriteLine("Device is running the CLR in initialized state");
+                                currentExecutionMode = _engine.GetExecutionMode();
 
-                                // check to see if the device has type resolution failed flag set
-                                if (currentExecutionMode.IsDeviceStoppedOnTypeResolutionFailed())
+                                if (currentExecutionMode.IsDeviceInInitializeState())
                                 {
-                                    MessageCentre.DebugMessage("******************************************************************************");
-                                    MessageCentre.DebugMessage("** Error: Device stopped after type resolution failure.                     **");
-                                    MessageCentre.DebugMessage("** Check in each assembly which assemblies are referenced and their version **");
-                                    MessageCentre.DebugMessage("******************************************************************************");
+                                    MessageCentre.InternalErrorWriteLine("Device is running the CLR in initialized state");
 
-#pragma warning disable S112 // General exceptions should never be thrown
-                                    throw new Exception("Device stopped after type resolution failure. Can't start execution.");
-#pragma warning restore S112 // OK to use this here, that's the way to exit the debugger process
-                                }
+                                    // check to see if the device has type resolution failed flag set
+                                    if (currentExecutionMode.IsDeviceStoppedOnTypeResolutionFailed())
+                                    {
+                                        MessageCentre.DebugMessage("******************************************************************************");
+                                        MessageCentre.DebugMessage("** Error: Device stopped after type resolution failure.                     **");
+                                        MessageCentre.DebugMessage("** Check in each assembly which assemblies are referenced and their version **");
+                                        MessageCentre.DebugMessage("******************************************************************************");
 
-                                fSucceeded = true;
-                                break;
-                            }
-                            else
-                            {
-                                MessageCentre.InternalErrorWriteLine($"Device is running nanoCLR, requesting a restart and pause of debugger ({retry + 1}/{maxOperationRetries}).");
+    #pragma warning disable S112 // General exceptions should never be thrown
+                                        throw new Exception("Device stopped after type resolution failure. Can't start execution.");
+    #pragma warning restore S112 // OK to use this here, that's the way to exit the debugger process
+                                    }
 
-                                bool rebootSuccessful = _engine.RebootDevice(RebootOptions.ClrOnly | RebootOptions.WaitForDebugger);
-
-                                if (rebootSuccessful)
-                                {
-                                    MessageCentre.InternalErrorWriteLine($"nanoCLR restarted successfully.");
+                                    fSucceeded = true;
+                                    break;
                                 }
                                 else
                                 {
-                                    MessageCentre.InternalErrorWriteLine($"Device in unknown state after attempting nanoCLR restart!");
+                                    MessageCentre.InternalErrorWriteLine($"Device is running nanoCLR, requesting a restart and pause of debugger ({retry + 1}/{maxOperationRetries}).");
+
+                                    bool rebootSuccessful = Device.RebootDevice(RebootOptions.ClrOnly | RebootOptions.WaitForDebugger);
+
+                                    if (rebootSuccessful)
+                                    {
+                                        MessageCentre.InternalErrorWriteLine($"nanoCLR restarted successfully.");
+                                    }
+                                    else
+                                    {
+                                        MessageCentre.InternalErrorWriteLine($"Device in unknown state after attempting nanoCLR restart!");
+                                    }
+
+                                    Thread.Yield();
                                 }
-
-                                Thread.Yield();
                             }
-                        }
-                        else if (_engine.IsConnectedTonanoBooter)
-                        {
-                            MessageCentre.InternalErrorWriteLine($"Device is running nanoBooter, requesting to launch nanoCLR ({retry + 1}/{maxOperationRetries}).");
+                            else if (_engine.IsConnectedTonanoBooter)
+                            {
+                                MessageCentre.InternalErrorWriteLine($"Device is running nanoBooter, requesting to launch nanoCLR ({retry + 1}/{maxOperationRetries}).");
 
-                            // this is telling nanoBooter to enter CLR
-                            _engine.ExecuteMemory(0);
+                                // this is telling nanoBooter to enter CLR
+                                _engine.ExecuteMemory(0);
 
-                            // better pause here to allow the reboot to occur
-                            // use a back-off strategy of increasing the wait time to accommodate slower or less responsive targets (such as networked ones)
-                            Thread.Sleep(initDeviceWaitTimeout);
+                                // better pause here to allow the reboot to occur
+                                // use a back-off strategy of increasing the wait time to accommodate slower or less responsive targets (such as networked ones)
+                                Thread.Sleep(initDeviceWaitTimeout);
+                            }
+                            else
+                            {
+                                MessageCentre.InternalErrorWriteLine("*** ERROR: device is in an unknown state ***");
+
+                                // unknown connection source?!
+                                // shouldn't be here, but...
+                                // ...maybe this is caused by a comm timeout because the target is rebooting
+                            }
                         }
                         else
                         {
-                            MessageCentre.InternalErrorWriteLine("*** ERROR: device is in an unknown state ***");
-
-                            // unknown connection source?!
-                            // shouldn't be here, but...
-                            // ...maybe this is caused by a comm timeout because the target is rebooting
+                            // better pause here to allow the reboot to occur
+                            // use a back-off strategy of increasing the wait time to accommodate slower or less responsive targets (such as networked ones)
+                            Thread.Sleep(initDeviceWaitTimeout * (retry + 1));
                         }
+
+                        Thread.Sleep(500);
                     }
-                    else
+
+                    if (!ShuttingDown && !fSucceeded)
                     {
-                        // better pause here to allow the reboot to occur
-                        // use a back-off strategy of increasing the wait time to accommodate slower or less responsive targets (such as networked ones)
-                        Thread.Sleep(initDeviceWaitTimeout * (retry + 1));
+                        MessageCentre.InternalErrorWriteLine("*** ERROR: all attempts to initialize the device state have failed! ***");
+
+                        throw new Exception(Resources.ResourceStrings.CouldNotReconnect);
                     }
-
-                    Thread.Sleep(500);
                 }
-
-                if (!ShuttingDown && !fSucceeded)
+                finally
                 {
-                    MessageCentre.InternalErrorWriteLine("*** ERROR: all attempts to initialize the device state have failed! ***");
-
                     MessageCentre.StopProgressMessage();
-                    throw new Exception(Resources.ResourceStrings.CouldNotReconnect);
                 }
             }
-
-            MessageCentre.StopProgressMessage(Resources.ResourceStrings.TargetInitializeSuccess);
         }
 
         public Engine AttachToEngine()
@@ -483,7 +483,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                     }
                     else
                     {
-                        if (_engine.Connect())
+                        if (NetworkDeviceAuthentication.Run(Device, () => _engine.Connect()))
                         {
                             _engine.ThrowOnCommunicationFailure = true;
 
@@ -509,6 +509,13 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
                     // use a back-off strategy of increasing the wait time to accommodate slower or less responsive targets (such as networked ones)
                     Thread.Sleep(initDeviceWaitTimeout * (retry + 1));
+                }
+                catch (DeviceAuthenticationFailedException)
+                {
+                    // the token was asked for and it's still wrong, or the user cancelled: trying again only counts against the 3 failures of the device
+                    DetachFromEngine();
+
+                    throw;
                 }
                 catch
                 {
@@ -633,7 +640,8 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             DebugAssert(_cStopped >= 0, "Error on completing execution update: " + _cStopped.ToString());
         }
 
-        private void DispatchEvents()
+        /// <returns><see langword="false"/> if the dispatch failed and the process was terminated.</returns>
+        private bool DispatchEvents()
         {
             MessageCentre.InternalErrorMessage(false, Resources.ResourceStrings.DispatchEvents);
 
@@ -646,13 +654,19 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
                     UpdateExecutionIfNecessary();
                 }
+
+                return true;
             }
             catch (Exception e)
             {
+                ExtensionTelemetry.TrackException(e, "debug.dispatch");
+
                 MessageCentre.DebugMessage(Resources.ResourceStrings.DispatchEventsFailed);
 
                 DebugAssert(!(IsAttachedToEngine && !ShuttingDown), "Event dispatch failed:" + e.Message);
                 ICorDebugProcess.Terminate(0);
+
+                return false;
             }
         }
 
@@ -788,16 +802,45 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
                 _threadDispatch = new Thread(delegate ()
                 {
+                    // the whole debug session, from starting the CLR until the dispatch of events ends
+                    using TelemetryOperation telemetry = ExtensionTelemetry.StartOperation("debug.session");
+
                     try
                     {
+                        telemetry
+                            .SetProperties(ExtensionTelemetry.DeviceProperties(Device))
+                            .SetProperty("launch", fLaunch);
+
+                        // on while the CLR is starting, off on every way out: started or failed (the debugger session can last for hours)
                         MessageCentre.StartProgressMessage(Resources.ResourceStrings.DebuggingStarting);
 
-                        StartClr();
-                        DispatchEvents();
+                        bool clrStarted = false;
+
+                        try
+                        {
+                            StartClr();
+
+                            clrStarted = true;
+                        }
+                        finally
+                        {
+                            MessageCentre.StopProgressMessage(clrStarted ? Resources.ResourceStrings.TargetInitializeSuccess : null);
+                        }
+
+                        telemetry.SetProperty("clr_started", true);
+
+                        if (DispatchEvents())
+                        {
+                            telemetry.Complete(TelemetryOperation.ResultOk);
+                        }
+                        else
+                        {
+                            telemetry.Complete("DispatchFailed", false);
+                        }
                     }
                     catch (Exception ex)
                     {
-                        MessageCentre.StopProgressMessage();
+                        telemetry.Fail(ex, "debug.session");
 
                         ICorDebugProcess.Terminate(0);
                         MessageCentre.DebugMessage(string.Format(Resources.ResourceStrings.DebuggerThreadTerminated, ex.Message));
@@ -932,7 +975,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                 }
             }
 
-            public CorDebugValue GetValue(int index, CorDebugAppDomain appDomain)
+            public CorDebugValue GetValue(int index, CorDebugAppDomain appDomain, CorDebugClass declaredEnumClass = null, CorElementType declaredPrimitive = default(CorElementType))
             {
                 WeakReference wr = m_scratchPad[index];
 
@@ -946,7 +989,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
                 if (val == null)
                 {
-                    val = CorDebugValue.CreateValue(m_process.Engine.GetScratchPadValue(index), appDomain);
+                    val = CorDebugValue.CreateValue(m_process.Engine.GetScratchPadValue(index), appDomain, declaredEnumClass, declaredPrimitive);
                     wr.Target = val;
                 }
 
@@ -1333,7 +1376,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
             if (!fDidDeploy)
             {
-                Engine.RebootDevice(RebootOptions.ClrOnly | RebootOptions.WaitForDebugger);
+                Device.RebootDevice(RebootOptions.ClrOnly | RebootOptions.WaitForDebugger);
             }
 
             DebugAssert(_debugPort == port, "Error creating device process.");
@@ -1413,7 +1456,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
             List<Commands.DebuggingResolveAssembly> assemblies = Engine.ResolveAllAssemblies();
             string[] assemblyPathsT = new string[1];
-            Pdbx.PdbxFile.Resolver resolver = new Pdbx.PdbxFile.Resolver();
+            PdbxFile.Resolver resolver = new PdbxFile.Resolver();
 
             DebugAssert(assemblies.Count > 0, "Error loading assemblies. Assemblies count is 0.");
 
@@ -1468,7 +1511,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                         resolver.AssemblyPaths = _assemblyPaths;
                     }
 
-                    Pdbx.PdbxFile pdbxFile = resolver.Resolve(reply.Name, reply.Version, Engine.IsTargetBigEndian); //Pdbx.PdbxFile.Open(reply.Name, reply.m_version, assemblyPaths);
+                    PdbxFile pdbxFile = resolver.Resolve(reply.Name, reply.Version, Engine.IsTargetBigEndian); //Pdbx.PdbxFile.Open(reply.Name, reply.m_version, assemblyPaths);
 
                     assembly = new CorDebugAssembly(this, reply.Name, pdbxFile, nanoCLR_TypeSystem.IdxAssemblyFromIndex(a.Idx));
 
@@ -1565,7 +1608,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                     try
                     {
                         // need to reboot device to clear memory leaks which are caused by the running app stopping execution and leaving C/C++ vars orphaned in the CRT heap
-                        _engine.RebootDevice(RebootOptions.NormalReboot);
+                        Device.RebootDevice(RebootOptions.NormalReboot);
                     }
                     finally
                     {
@@ -1576,6 +1619,8 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             }
             catch (Exception ex)
             {
+                ExtensionTelemetry.TrackException(ex, "debug.stop");
+
                 MessageCentre.InternalErrorMessage(false, "Exception while terminating CorDebugProcess: " + ex.Message);
             }
             finally
@@ -1737,7 +1782,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             {
                 CorDebugAssembly assembly = GetAssembly(appDomain);
 
-                return assembly.GetClassFromTokenCLR(m_tkCLR);
+                return assembly.GetClassFromCLRToken(m_tkCLR);
             }
 
             public uint TokenCLR
@@ -1749,7 +1794,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         private void AddBuiltInType(object o, CorDebugAssembly assm, string type)
         {
             uint tkCLR = MetaData.Helper.ClassTokenFromName(assm.MetaDataImport, type);
-            CorDebugClass c = assm.GetClassFromTokenCLR(tkCLR);
+            CorDebugClass c = assm.GetClassFromCLRToken(tkCLR);
 
             BuiltinType builtInType = new BuiltinType(assm, tkCLR, c);
 

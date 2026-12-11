@@ -4,7 +4,10 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
 using nanoFramework.Tools.Debugger;
+using nanoFramework.Tools.Debugger.PortSerial;
+using nanoFramework.Tools.Debugger.PortTcpIp;
 
 namespace nanoFramework.Tools.VisualStudio.Extension
 {
@@ -23,42 +26,82 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                 if (_debugClient == null)
                 {
                     // grab and parse COM port list
-                    List<string> serialPortList = new List<string>();
-
-                    // need to wrap the processing in a try/catch to deal with bad user input/format
-                    try
-                    {
-                        // grab and parse COM port list
-                        if (!string.IsNullOrEmpty(NanoFrameworkPackage.SettingPortBlackList))
-                        {
-                            serialPortList.AddRange(NanoFrameworkPackage.SettingPortBlackList.Split(';'));
-                        }
-                    }
-                    catch
-                    {
-                        // don't care about bad user input/format/etc 
-                    }
+                    List<string> serialPortList = NanoSettings.GetPortExclusionList();
 
                     // create serial instance with device watchers stopped
-                    PortBase serialDebug = PortBase.CreateInstanceForSerial(false, serialPortList);
+                    _serialManager = new PortSerialManager(
+                        false,
+                        serialPortList,
+                        enableMcubootSmpProbe: NanoSettings.McubootSmpDiscoveryEnabled);
+
+                    PortBase serialDebug = _serialManager;
 
                     // create network instance with device watchers stopped
-                    PortBase networkDebug = PortBase.CreateInstanceForNetwork(false);
+                    // the network devices are the ones that announce themselves, with discovery off the UDP listener is never opened and none is listed
+                    _networkManager = new PortTcpIpManager(false, NanoSettings.NetworkDiscoveryPort, NanoSettings.NetworkDiscoveryEnabled);
+
+                    // the tokens are kept by the extension
+                    _networkManager.TokenProvider = NetworkDeviceTokens.GetDeviceToken;
+
+                    var ports = new List<PortBase> { serialDebug, _networkManager };
 
                     // create composite client with all ports
                     // OK to start device watchers, if setting is enabled
-                    _debugClient = PortBase.CreateInstanceForComposite(
-                        new[] { serialDebug, networkDebug },
-                        !NanoFrameworkPackage.OptionDisableDeviceWatchers);
+                    bool watchersEnabled = !NanoSettings.DeviceWatchersDisabled;
 
-                    if (!NanoFrameworkPackage.OptionDisableDeviceWatchers)
+                    if (watchersEnabled)
                     {
-                        // output progress message
-                        MessageCentre.StartProgressMessage(MessageCentre.MessageStartSearchingDevices);
+                        // output progress message, before the watchers start: the enumeration can complete before the creation returns
+                        MessageCentre.StartDeviceSearch();
+                    }
+
+                    _debugClient = PortBase.CreateInstanceForComposite(
+                        ports,
+                        watchersEnabled);
+
+                    // the search ends when the enumeration completes, even if the Device Explorer was never opened to listen to it
+                    _debugClient.DeviceEnumerationCompleted += (sender, e) => MessageCentre.StopDeviceSearch();
+
+                    if (watchersEnabled
+                        && _debugClient.IsDevicesEnumerationComplete)
+                    {
+                        // completed before the handler was attached
+                        MessageCentre.StopDeviceSearch();
                     }
                 }
 
                 return _debugClient;
+            }
+        }
+
+        PortSerialManager _serialManager = null;
+
+        /// <summary>
+        /// The manager of the serial devices.
+        /// </summary>
+        public PortSerialManager SerialManager
+        {
+            get
+            {
+                _ = DebugClient;
+
+                return _serialManager;
+            }
+        }
+
+        PortTcpIpManager _networkManager = null;
+
+        /// <summary>
+        /// The manager of the network devices.
+        /// </summary>
+        public PortTcpIpManager NetworkManager
+        {
+            get
+            {
+                // created with the debug client
+                _ = DebugClient;
+
+                return _networkManager;
             }
         }
 

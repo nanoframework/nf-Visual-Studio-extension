@@ -1,7 +1,7 @@
 ﻿
 Microsoft Visual Studio Solution File, Format Version 12.00
-# Visual Studio Version 17
-VisualStudioVersion = 17.0.31815.197
+# Visual Studio Version 18
+VisualStudioVersion = 18.10.12224.181 stable
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "VisualStudio.Extension-vs2022", "VisualStudio.Extension-2022\VisualStudio.Extension-vs2022.csproj", "{E3E5B359-8E18-4B7D-8469-F93C6867D712}"
 EndProject
@@ -24,8 +24,8 @@ EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Solution Items", "Solution Items", "{60B109AE-E582-4ECB-ABB4-B24E07DB87E1}"
 	ProjectSection(SolutionItems) = preProject
 		NuGet.Config = NuGet.Config
-		VisualStudio.Extension-2022\vs2022-marketplace-overview.md = VisualStudio.Extension-2022\vs2022-marketplace-overview.md
 		REAME-BEFORE-UPDATE-REFS.txt = REAME-BEFORE-UPDATE-REFS.txt
+		VisualStudio.Extension-2022\vs2022-marketplace-overview.md = VisualStudio.Extension-2022\vs2022-marketplace-overview.md
 	EndProjectSection
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "metadata-processor", "metadata-processor", "{BF7184F8-4E9A-4264-8C30-294798B36F0D}"
@@ -42,11 +42,7 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "CSharp.TestApplication-vs20
 EndProject
 Project("{D954291E-2A0B-460D-934E-DC6B0785DB48}") = "vs-extension.shared", "vs-extension.shared\vs-extension.shared.shproj", "{B16737E2-4B5D-4048-A740-2BB1DF462637}"
 EndProject
-Project("{D954291E-2A0B-460D-934E-DC6B0785DB48}") = "CSharp.BlankApplication.Shared", "CSharp.BlankApplication\CSharp.BlankApplication.Shared.shproj", "{C5A2CF84-5591-4C33-8CF7-6C949531BFB1}"
-EndProject
-Project("{D954291E-2A0B-460D-934E-DC6B0785DB48}") = "CSharp.ClassLibrary.Shared", "CSharp.ClassLibrary\CSharp.ClassLibrary.Shared.shproj", "{FAA194F0-5C3B-46C7-977B-D2A84444BF80}"
-EndProject
-Project("{D954291E-2A0B-460D-934E-DC6B0785DB48}") = "CSharp.TestApplication.Shared", "CSharp.TestApplication\CSharp.TestApplication.Shared.shproj", "{0A06B3C4-5813-439E-85EF-6D584A4E03ED}"
+Project("{D954291E-2A0B-460D-934E-DC6B0785DB48}") = "vs-extension.shared.vs2019", "VisualStudio.Extension-2019\Shared\vs-extension.shared.vs2019.shproj", "{7AB762FE-3D80-4E8E-8A12-89D4D4A89DD6}"
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "CSharp.BlankApplication", "CSharp.BlankApplication", "{BD0C3A01-0C6C-4854-A4E4-33F4E9CE2FC6}"
 EndProject
@@ -76,6 +72,10 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "VS2022", "VS2022", "{10319C
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Tools.BuildTasks-2022", "Tools.BuildTasks-2022\Tools.BuildTasks-2022.csproj", "{552C2500-2C53-4148-A422-0ED983EF135D}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MetadataProcessor.MsBuildTask", "metadata-processor\MetadataProcessor.MsBuildTask\MetadataProcessor.MsBuildTask.csproj", "{81994EAD-E817-D953-3BD2-5CEA59EFD716}"
+EndProject
+Project("{D954291E-2A0B-460D-934E-DC6B0785DB48}") = "MetadataProcessor.Shared", "metadata-processor\MetadataProcessor.Shared\MetadataProcessor.Shared.shproj", "{EFE862A2-8AA5-4E4D-8AA2-7FE9A8C22069}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -88,6 +88,7 @@ Global
 	GlobalSection(ProjectConfigurationPlatforms) = postSolution
 		{E3E5B359-8E18-4B7D-8469-F93C6867D712}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{E3E5B359-8E18-4B7D-8469-F93C6867D712}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{E3E5B359-8E18-4B7D-8469-F93C6867D712}.Debug|Any CPU.Deploy.0 = Debug|Any CPU
 		{E3E5B359-8E18-4B7D-8469-F93C6867D712}.Debug|x64.ActiveCfg = Debug|x64
 		{E3E5B359-8E18-4B7D-8469-F93C6867D712}.Debug|x64.Build.0 = Debug|x64
 		{E3E5B359-8E18-4B7D-8469-F93C6867D712}.Debug|x86.ActiveCfg = Debug|Any CPU
@@ -159,11 +160,13 @@ Global
 		{8252022E-62FD-4A59-BE1E-90FD52DBA0FE}.Release|x86.ActiveCfg = Release|Any CPU
 		{8252022E-62FD-4A59-BE1E-90FD52DBA0FE}.Release|x86.Build.0 = Release|Any CPU
 		{E32F7D15-2499-440C-8026-4D5EE1C5EC3A}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{E32F7D15-2499-440C-8026-4D5EE1C5EC3A}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{E32F7D15-2499-440C-8026-4D5EE1C5EC3A}.Debug|x64.ActiveCfg = Debug|Any CPU
 		{E32F7D15-2499-440C-8026-4D5EE1C5EC3A}.Debug|x64.Build.0 = Debug|Any CPU
 		{E32F7D15-2499-440C-8026-4D5EE1C5EC3A}.Debug|x86.ActiveCfg = Debug|Any CPU
 		{E32F7D15-2499-440C-8026-4D5EE1C5EC3A}.Debug|x86.Build.0 = Debug|Any CPU
 		{E32F7D15-2499-440C-8026-4D5EE1C5EC3A}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{E32F7D15-2499-440C-8026-4D5EE1C5EC3A}.Release|Any CPU.Build.0 = Release|Any CPU
 		{E32F7D15-2499-440C-8026-4D5EE1C5EC3A}.Release|x64.ActiveCfg = Release|Any CPU
 		{E32F7D15-2499-440C-8026-4D5EE1C5EC3A}.Release|x86.ActiveCfg = Release|Any CPU
 		{E32F7D15-2499-440C-8026-4D5EE1C5EC3A}.Release|x86.Build.0 = Release|Any CPU
@@ -180,11 +183,13 @@ Global
 		{CE0631F2-731D-4A48-B927-F13F6B2FB055}.Release|x86.ActiveCfg = Release|Any CPU
 		{CE0631F2-731D-4A48-B927-F13F6B2FB055}.Release|x86.Build.0 = Release|Any CPU
 		{101D57AD-D22F-4905-A992-DE15E723F164}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{101D57AD-D22F-4905-A992-DE15E723F164}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{101D57AD-D22F-4905-A992-DE15E723F164}.Debug|x64.ActiveCfg = Debug|Any CPU
 		{101D57AD-D22F-4905-A992-DE15E723F164}.Debug|x64.Build.0 = Debug|Any CPU
 		{101D57AD-D22F-4905-A992-DE15E723F164}.Debug|x86.ActiveCfg = Debug|Any CPU
 		{101D57AD-D22F-4905-A992-DE15E723F164}.Debug|x86.Build.0 = Debug|Any CPU
 		{101D57AD-D22F-4905-A992-DE15E723F164}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{101D57AD-D22F-4905-A992-DE15E723F164}.Release|Any CPU.Build.0 = Release|Any CPU
 		{101D57AD-D22F-4905-A992-DE15E723F164}.Release|x64.ActiveCfg = Release|Any CPU
 		{101D57AD-D22F-4905-A992-DE15E723F164}.Release|x64.Build.0 = Release|Any CPU
 		{101D57AD-D22F-4905-A992-DE15E723F164}.Release|x86.ActiveCfg = Release|Any CPU
@@ -261,6 +266,18 @@ Global
 		{552C2500-2C53-4148-A422-0ED983EF135D}.Release|x64.Build.0 = Release|Any CPU
 		{552C2500-2C53-4148-A422-0ED983EF135D}.Release|x86.ActiveCfg = Release|Any CPU
 		{552C2500-2C53-4148-A422-0ED983EF135D}.Release|x86.Build.0 = Release|Any CPU
+		{81994EAD-E817-D953-3BD2-5CEA59EFD716}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{81994EAD-E817-D953-3BD2-5CEA59EFD716}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{81994EAD-E817-D953-3BD2-5CEA59EFD716}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{81994EAD-E817-D953-3BD2-5CEA59EFD716}.Debug|x64.Build.0 = Debug|Any CPU
+		{81994EAD-E817-D953-3BD2-5CEA59EFD716}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{81994EAD-E817-D953-3BD2-5CEA59EFD716}.Debug|x86.Build.0 = Debug|Any CPU
+		{81994EAD-E817-D953-3BD2-5CEA59EFD716}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{81994EAD-E817-D953-3BD2-5CEA59EFD716}.Release|Any CPU.Build.0 = Release|Any CPU
+		{81994EAD-E817-D953-3BD2-5CEA59EFD716}.Release|x64.ActiveCfg = Release|Any CPU
+		{81994EAD-E817-D953-3BD2-5CEA59EFD716}.Release|x64.Build.0 = Release|Any CPU
+		{81994EAD-E817-D953-3BD2-5CEA59EFD716}.Release|x86.ActiveCfg = Release|Any CPU
+		{81994EAD-E817-D953-3BD2-5CEA59EFD716}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -276,9 +293,6 @@ Global
 		{31472CAE-4B1A-4AB9-9B2A-8F28DBE01BCF} = {48202BAA-0886-440F-9C64-4EB81DE52C26}
 		{101D57AD-D22F-4905-A992-DE15E723F164} = {48202BAA-0886-440F-9C64-4EB81DE52C26}
 		{3040BA82-56CC-4189-A26C-CABB4B6B7B87} = {69436247-6CFF-41AD-BC26-58F9CFAFAD0F}
-		{C5A2CF84-5591-4C33-8CF7-6C949531BFB1} = {BD0C3A01-0C6C-4854-A4E4-33F4E9CE2FC6}
-		{FAA194F0-5C3B-46C7-977B-D2A84444BF80} = {6CCCF7EA-8C95-49F3-99DD-0CE2228BE911}
-		{0A06B3C4-5813-439E-85EF-6D584A4E03ED} = {69436247-6CFF-41AD-BC26-58F9CFAFAD0F}
 		{BD0C3A01-0C6C-4854-A4E4-33F4E9CE2FC6} = {50823B49-643D-4FDA-9063-F136E5F345D2}
 		{6CCCF7EA-8C95-49F3-99DD-0CE2228BE911} = {50823B49-643D-4FDA-9063-F136E5F345D2}
 		{69436247-6CFF-41AD-BC26-58F9CFAFAD0F} = {50823B49-643D-4FDA-9063-F136E5F345D2}
@@ -288,25 +302,21 @@ Global
 		{A72AC05E-811D-4B37-A18C-C50A1B29105E} = {60B109AE-E582-4ECB-ABB4-B24E07DB87E1}
 		{10319C7F-AC22-4640-BFDA-ADB076F506EF} = {60B109AE-E582-4ECB-ABB4-B24E07DB87E1}
 		{552C2500-2C53-4148-A422-0ED983EF135D} = {BA15D640-224B-4CE0-B143-CFC4D80AAED9}
+		{81994EAD-E817-D953-3BD2-5CEA59EFD716} = {BF7184F8-4E9A-4264-8C30-294798B36F0D}
+		{EFE862A2-8AA5-4E4D-8AA2-7FE9A8C22069} = {BF7184F8-4E9A-4264-8C30-294798B36F0D}
 	EndGlobalSection
 	GlobalSection(ExtensibilityGlobals) = postSolution
 		SolutionGuid = {82FA89F8-D9B1-4038-94B1-D91265C0B0AC}
 	EndGlobalSection
 	GlobalSection(SharedMSBuildProjectFiles) = preSolution
-		CSharp.TestApplication\CSharp.TestApplication.Shared.projitems*{0a06b3c4-5813-439e-85ef-6d584a4e03ed}*SharedItemsImports = 13
 		nf-debugger\nanoFramework.Tools.DebugLibrary.Shared\nanoFramework.Tools.DebugLibrary.Net.projitems*{101d57ad-d22f-4905-a992-de15e723f164}*SharedItemsImports = 5
-		CSharp.TestApplication\CSharp.TestApplication.Shared.projitems*{3040ba82-56cc-4189-a26c-cabb4b6b7b87}*SharedItemsImports = 4
 		nf-debugger\nanoFramework.Tools.DebugLibrary.Shared\nanoFramework.Tools.DebugLibrary.Net.projitems*{31472cae-4b1a-4ab9-9b2a-8f28dbe01bcf}*SharedItemsImports = 13
-		CSharp.ClassLibrary\CSharp.ClassLibrary.Shared.projitems*{4aa9a693-ff7c-4f84-b0ce-28a7ee009471}*SharedItemsImports = 4
-		CSharp.BlankApplication\CSharp.BlankApplication.Shared.projitems*{572121bd-e972-4bf7-abf1-78251dde1181}*SharedItemsImports = 4
-		CSharp.ClassLibrary\CSharp.ClassLibrary.Shared.projitems*{5dc66510-7529-477b-98a8-733a792ddd14}*SharedItemsImports = 4
-		CSharp.TestApplication\CSharp.TestApplication.Shared.projitems*{6c9aa770-796b-4679-9a0f-f06e430af330}*SharedItemsImports = 4
-		vs-extension.shared\vs-extension.shared.projitems*{aed4a7c6-24eb-4ee3-b387-fdadc36a3d1b}*SharedItemsImports = 4
+		VisualStudio.Extension-2019\Shared\vs-extension.shared.vs2019.projitems*{7ab762fe-3d80-4e8e-8a12-89d4d4a89dd6}*SharedItemsImports = 13
+		metadata-processor\MetadataProcessor.Shared\MetadataProcessor.Shared.projitems*{81994ead-e817-d953-3bd2-5cea59efd716}*SharedItemsImports = 5
+		VisualStudio.Extension-2019\Shared\vs-extension.shared.vs2019.projitems*{aed4a7c6-24eb-4ee3-b387-fdadc36a3d1b}*SharedItemsImports = 4
 		vs-extension.shared\vs-extension.shared.projitems*{b16737e2-4b5d-4048-a740-2bb1df462637}*SharedItemsImports = 13
-		CSharp.BlankApplication\CSharp.BlankApplication.Shared.projitems*{c5a2cf84-5591-4c33-8cf7-6c949531bfb1}*SharedItemsImports = 13
-		CSharp.BlankApplication\CSharp.BlankApplication.Shared.projitems*{cd034c5a-a9eb-4c8e-b163-0ba9619cd122}*SharedItemsImports = 4
 		metadata-processor\MetadataProcessor.Shared\MetadataProcessor.Shared.projitems*{e32f7d15-2499-440c-8026-4d5ee1c5ec3a}*SharedItemsImports = 4
-		vs-extension.shared\vs-extension.shared.projitems*{e3e5b359-8e18-4b7d-8469-f93c6867d712}*SharedItemsImports = 4
-		CSharp.ClassLibrary\CSharp.ClassLibrary.Shared.projitems*{faa194f0-5c3b-46c7-977b-d2a84444bf80}*SharedItemsImports = 13
+		vs-extension.shared\vs-extension.shared.projitems*{e3e5b359-8e18-4b7d-8469-f93c6867d712}*SharedItemsImports = 5
+		metadata-processor\MetadataProcessor.Shared\MetadataProcessor.Shared.projitems*{efe862a2-8aa5-4e4d-8aa2-7fe9a8c22069}*SharedItemsImports = 13
 	EndGlobalSection
 EndGlobal
