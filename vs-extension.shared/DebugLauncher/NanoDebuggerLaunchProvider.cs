@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel.Composition;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
@@ -193,7 +194,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
             // if there are referenced project, the assembly list contains repeated assemblies so need to use Linq Distinct()
             // build a list with the PE files corresponding to each DLL and EXE
-            List<string> peCollection = assemblyList.Distinct().Select(a => a.Replace(".dll", ".pe").Replace(".exe", ".pe")).ToList();
+            List<string> peCollection = assemblyList.Distinct().Select(a => Path.ChangeExtension(a, ".pe")).ToList();
 
             foreach (string peFile in peCollection)
             {
