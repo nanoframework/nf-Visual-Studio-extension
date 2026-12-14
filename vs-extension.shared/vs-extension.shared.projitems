@@ -62,6 +62,7 @@
     <Compile Include="$(MSBuildThisFileDirectory)NanoDeviceCommService\NetworkDeviceAuthentication.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)NanoDeviceCommService\NetworkDeviceTokens.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)NanoDeviceCommService\SNanoDeviceCommService.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)NanoffTool\NanoffService.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)NanoOptions\NanoOptionsPage.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)NanoOptions\NanoOptionsPageDebugging.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)NanoOptions\NanoOptionsPageGeneral.cs" />
