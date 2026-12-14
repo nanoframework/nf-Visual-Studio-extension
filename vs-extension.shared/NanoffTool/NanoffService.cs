@@ -83,7 +83,21 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                     {
                         // the installed version is good enough if this fails
                         await InstallOrUpdateAsync(true, cancellationToken);
-                        toolPath = FindTool() ?? toolPath;
+
+                        string updatedToolPath = FindTool();
+
+                        if (await IsUsableAsync(updatedToolPath, cancellationToken))
+                        {
+                            toolPath = updatedToolPath;
+                        }
+                        else if (!await IsUsableAsync(toolPath, cancellationToken))
+                        {
+                            await ReportUnavailableAsync(
+                                "The nanoff tool couldn't be updated and can't be run. See the output window for details.",
+                                cancellationToken);
+
+                            return false;
+                        }
                     }
                 }
                 else
@@ -149,8 +163,16 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         {
             const string executable = "nanoff.exe";
 
-            // global tools folder first: a tool installed in this session may not be on the PATH of Visual Studio
-            var folders = new[] { Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".dotnet", "tools") }
+            // global tools folders first: a tool installed in this session may not be on the PATH of Visual Studio
+            var homes = new[]
+            {
+                Environment.GetEnvironmentVariable("DOTNET_CLI_HOME"),
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
+            };
+
+            var folders = homes
+                .Where(home => !string.IsNullOrWhiteSpace(home))
+                .Select(home => home.Trim().Trim('"') + Path.DirectorySeparatorChar + Path.Combine(".dotnet", "tools"))
                 .Concat((Environment.GetEnvironmentVariable("PATH") ?? string.Empty).Split(new[] { Path.PathSeparator }, StringSplitOptions.RemoveEmptyEntries));
 
             foreach (string folder in folders)
@@ -171,6 +193,13 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             }
 
             return null;
+        }
+
+        private static async Task<bool> IsUsableAsync(string toolPath, CancellationToken cancellationToken)
+        {
+            Version version = await GetVersionAsync(toolPath, cancellationToken);
+
+            return version != null && version >= MinimumVersion;
         }
 
         // null if the tool isn't there or can't run, e.g. because the .NET runtime is missing
