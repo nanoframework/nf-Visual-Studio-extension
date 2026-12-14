@@ -249,7 +249,7 @@ jobs:
     name: VS2019_Build
     displayName: Store VS2019 build version
 
-  - task: CopyFiles@1
+  - task: CopyFiles@2
     inputs:
       sourceFolder: $(Build.SourcesDirectory)
       Contents: |
@@ -473,7 +473,7 @@ jobs:
     name: VS2022_Build
     displayName: Store VS2022 build version
 
-  - task: CopyFiles@1
+  - task: CopyFiles@2
     inputs:
       sourceFolder: $(Build.SourcesDirectory)
       Contents: |
