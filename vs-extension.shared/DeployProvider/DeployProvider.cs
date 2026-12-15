@@ -13,7 +13,9 @@ using Microsoft.VisualStudio.ProjectSystem.Build;
 using Microsoft.VisualStudio.Shell;
 using nanoFramework.Tools.Debugger;
 using nanoFramework.Tools.Debugger.Compatibility;
+using nanoFramework.Tools.Debugger.Extensions;
 using nanoFramework.Tools.Debugger.NFDevice;
+using nanoFramework.Tools.Debugger.WireProtocol;
 using nanoFramework.Tools.VisualStudio.Extension.ToolWindow.ViewModel;
 using Task = System.Threading.Tasks.Task;
 
@@ -24,6 +26,9 @@ namespace nanoFramework.Tools.VisualStudio.Extension
     internal class DeployProvider : IDeployProvider
     {
         private const int ExclusiveAccessTimeout = 3000;
+
+        // MCUboot writes its own trailer at the tail of the slot, the image must not reach it
+        private const int McubootTrailerReserve = 1024;
 
         private static Package _package;
 
@@ -71,6 +76,179 @@ namespace nanoFramework.Tools.VisualStudio.Extension
         public static void Initialize(AsyncPackage package)
         {
             _package = package;
+        }
+
+        // Signs the binary with all the assemblies built with the project and writes it to the deployment slot of the device,
+        // which is equivalent to deploying the assemblies one by one.
+        private static async Task DeploySignedImageAsync(
+            NanoDeviceBase device,
+            List<DeploymentAssembly> peCollection,
+            Microsoft.Build.Evaluation.Project project,
+            TextWriter outputPaneWriter,
+            IProgress<MessageWithProgress> progressIndicator,
+            IProgress<string> logProgressIndicator,
+            TelemetryOperation telemetry)
+        {
+            string keyPath = NanoSettings.SigningKeyPath.Trim().Trim('"');
+
+            if (!File.Exists(keyPath))
+            {
+                throw telemetry.CompleteWith("SigningKeyNotFound", new DeploymentException($"Couldn't find the signing key '{keyPath}'. Check the signing key in Tools > Options > .NET nanoFramework > Signing."));
+            }
+
+            // the binary with all the assemblies, built with the project
+            string targetPath = project.Properties.First(p => p.Name == "TargetPath").EvaluatedValue;
+            string binPath = Path.ChangeExtension(targetPath, ".bin");
+
+            if (!File.Exists(binPath))
+            {
+                throw telemetry.CompleteWith("BinNotFound", new DeploymentException($"Couldn't find the binary '{binPath}' to sign. Please rebuild the solution."));
+            }
+
+            // the binary has to be what is going to be deployed
+            long expectedSize = peCollection.Sum(a => (new FileInfo(a.Path).Length + 3) / 4 * 4);
+            DateTime lastPeWrite = peCollection.Max(a => File.GetLastWriteTimeUtc(a.Path));
+
+            if (new FileInfo(binPath).Length != expectedSize
+                || File.GetLastWriteTimeUtc(binPath) < lastPeWrite)
+            {
+                throw telemetry.CompleteWith("BinOutdated", new DeploymentException($"The binary '{binPath}' doesn't match the assemblies to deploy. Please rebuild the solution."));
+            }
+
+            Engine engine = device.DebugEngine;
+
+            if (engine.McubootHeaderSize == 0)
+            {
+                throw telemetry.CompleteWith("NoHeaderSize", new DeploymentException("The device doesn't report the size of the MCUboot image header, can't sign the image."));
+            }
+
+            // the deployment region of the device, less the room that MCUboot keeps for its trailer
+            List<DeploymentBlock> blocks = engine.FlashSectorMap
+                .Where(s => (s.Flags & Commands.Monitor_FlashSectorMap.c_MEMORY_USAGE_MASK) == Commands.Monitor_FlashSectorMap.c_MEMORY_USAGE_DEPLOYMENT)
+                .Select(s => s.ToDeploymentSector())
+                .ToList()
+                .ToDeploymentBlockList();
+
+            uint slotSize = (uint)Math.Max(0, blocks.Sum(b => b.Size) - McubootTrailerReserve);
+            int writeAlignment = Math.Max(4, blocks.Count == 0 ? 0 : blocks.Max(b => b.ProgramAligment));
+
+            // the version of the application: major.minor.revision+build
+            string pePath = Path.ChangeExtension(targetPath, ".pe");
+            string peVersion = peCollection.FirstOrDefault(a => string.Equals(a.Path, pePath, StringComparison.OrdinalIgnoreCase))?.Version ?? "0.0.0.0";
+            Version version = Version.TryParse(peVersion, out Version parsed) ? parsed : new Version(0, 0, 0, 0);
+            string imageVersion = $"{version.Major}.{version.Minor}.{Math.Max(version.Build, 0)}+{Math.Max(version.Revision, 0)}";
+
+            string signedPath = Path.ChangeExtension(binPath, ".mcuboot.bin");
+
+            await outputPaneWriter.WriteLineAsync($"Signing {Path.GetFileName(binPath)} with {Path.GetFileName(keyPath)}...");
+
+            var signOutput = new List<string>();
+
+            int? exitCode = await McusignService.SignAsync(
+                binPath,
+                signedPath,
+                keyPath,
+                imageVersion,
+                engine.McubootHeaderSize,
+                slotSize,
+                writeAlignment,
+                line => { lock (signOutput) { signOutput.Add(line); } });
+
+            string[] lines;
+
+            lock (signOutput)
+            {
+                lines = signOutput.ToArray();
+            }
+
+            foreach (string line in lines)
+            {
+                await outputPaneWriter.WriteLineAsync(line);
+            }
+
+            if (exitCode is null)
+            {
+                throw telemetry.CompleteWith("SignerNotAvailable", new DeploymentException("Can't sign the image, the mcusign tool isn't available. See the output window for details."));
+            }
+
+            if (exitCode != 0)
+            {
+                telemetry.SetProperty("sign_exit_code", exitCode.Value);
+
+                throw telemetry.CompleteWith("SignFailed", new DeploymentException($"Signing the image failed (mcusign exit code {exitCode}). See the output window for details."));
+            }
+
+            byte[] signedImage = File.ReadAllBytes(signedPath);
+
+            await outputPaneWriter.WriteLineAsync($"Deploying {peCollection.Count:N0} assemblies to device as a signed image... Total size in bytes is {signedImage.Length}.");
+
+            MessageCentre.InternalErrorWriteLine($"Deploying {peCollection.Count:N0} assemblies to device as a signed image");
+
+            telemetry
+                .SetProperty("assembly_count", peCollection.Count)
+                .SetProperty("total_size_kb", (signedImage.Length + 1023) / 1024);
+
+            await Task.Run(async delegate
+            {
+                if (!WriteSignedImage(engine, signedImage, progressIndicator, logProgressIndicator))
+                {
+                    // if the first attempt fails, give it another try
+                    telemetry.SetProperty("retried", true);
+
+                    await Task.Delay(TimeSpan.FromSeconds(1));
+
+                    MessageCentre.InternalErrorWriteLine("Trying again to deploying the signed image");
+
+                    if (!WriteSignedImage(engine, signedImage, progressIndicator, logProgressIndicator))
+                    {
+                        MessageCentre.InternalErrorWriteLine("*** ERROR: deployment failed ***");
+
+                        throw telemetry.CompleteWith("DeployFailed", new DeploymentException("Deploy failed."));
+                    }
+                }
+            });
+        }
+
+        private static bool WriteSignedImage(
+            Engine engine,
+            byte[] signedImage,
+            IProgress<MessageWithProgress> progressIndicator,
+            IProgress<string> logProgressIndicator)
+        {
+            var executionState = engine.GetExecutionMode();
+
+            if (executionState == Commands.DebuggingExecutionChangeConditions.State.Unknown)
+            {
+                logProgressIndicator.Report("*** ERROR: failed to get device execution state, aborting deployment ***");
+
+                return false;
+            }
+
+            // the execution has to be stopped to write the deployment image
+            if (!executionState.IsDeviceInStoppedState()
+                && !engine.PauseExecution())
+            {
+                logProgressIndicator.Report("*** ERROR: failed to pause execution in device, aborting deployment ***");
+
+                return false;
+            }
+
+            // the primary slot: no swap, the image is used by the device as soon as the CLR is restarted
+            MonitorImageErrorCode result = engine.WriteImage(
+                (byte)MonitorImageIndex.Deployment,
+                (byte)MonitorImageSlot.Primary,
+                signedImage,
+                progressIndicator,
+                logProgressIndicator);
+
+            if (result != MonitorImageErrorCode.Success)
+            {
+                logProgressIndicator.Report($"*** ERROR deploying the signed image to the device: {result} ***");
+
+                return false;
+            }
+
+            return true;
         }
 
         public async Task DeployAsync(CancellationToken cancellationToken, TextWriter outputPaneWriter)
@@ -284,13 +462,35 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
                     await Task.Yield();
 
+                    bool deploySigned = false;
+
+                    if (NanoSettings.DeploySignedBinary)
+                    {
+                        if (string.IsNullOrWhiteSpace(NanoSettings.SigningKeyPath))
+                        {
+                            await outputPaneWriter.WriteLineAsync("Deploy signed binary is on but there is no signing key set in the options. Deploying without signing.");
+                        }
+                        else if (!device.DebugEngine.HasMCUboot)
+                        {
+                            await outputPaneWriter.WriteLineAsync("Deploy signed binary is on but the device doesn't use MCUboot. Deploying without signing.");
+                        }
+                        else
+                        {
+                            deploySigned = true;
+                        }
+                    }
+
+                    telemetry.SetProperty("signed", deploySigned);
+
                     // Keep track of total assembly size
                     long totalSizeOfAssemblies = 0;
 
                     MessageCentre.InternalErrorWriteLine($"Assemblies to deploy:");
 
-                    // now we will re-deploy all system assemblies
-                    foreach (DeploymentAssembly peItem in peCollection)
+                    // the assemblies are only needed when they are deployed one by one or for the deployment image
+                    foreach (DeploymentAssembly peItem in deploySigned && !NanoSettings.GenerateDeploymentImage
+                        ? Enumerable.Empty<DeploymentAssembly>()
+                        : peCollection)
                     {
                         // append to the deploy blob the assembly
                         using (FileStream fs = File.Open(peItem.Path, FileMode.Open, FileAccess.Read))
@@ -312,43 +512,27 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                         }
                     }
 
-                    await outputPaneWriter.WriteLineAsync($"Deploying {peCollection.Count:N0} assemblies to device... Total size in bytes is {totalSizeOfAssemblies}.");
-
-                    telemetry
-                        .SetProperty("assembly_count", peCollection.Count)
-                        .SetProperty("total_size_kb", (totalSizeOfAssemblies + 1023) / 1024);
-
-                    MessageCentre.InternalErrorWriteLine($"Deploying {peCollection.Count:N0} assemblies to device");
-
-                    // need to keep a copy of the deployment blob for the second attempt (if needed)
-                    var assemblyCopy = new List<byte[]>(assemblies);
-
-                    await Task.Yield();
-
-                    await Task.Run(async delegate
+                    if (deploySigned)
                     {
-                        // no need to reboot device
-                        if (!device.DebugEngine.DeploymentExecute(
-                            assemblyCopy,
-                            false,
-                            false,
-                            progressIndicator,
-                            logProgressIndicator))
+                        await DeploySignedImageAsync(device, peCollection, projectResult, outputPaneWriter, progressIndicator, logProgressIndicator, telemetry);
+                    }
+                    else
+                    {
+                        await outputPaneWriter.WriteLineAsync($"Deploying {peCollection.Count:N0} assemblies to device... Total size in bytes is {totalSizeOfAssemblies}.");
+
+                        telemetry
+                            .SetProperty("assembly_count", peCollection.Count)
+                            .SetProperty("total_size_kb", (totalSizeOfAssemblies + 1023) / 1024);
+
+                        MessageCentre.InternalErrorWriteLine($"Deploying {peCollection.Count:N0} assemblies to device");
+
+                        // need to keep a copy of the deployment blob for the second attempt (if needed)
+                        var assemblyCopy = new List<byte[]>(assemblies);
+
+                        await Task.Yield();
+
+                        await Task.Run(async delegate
                         {
-                            // if the first attempt fails, give it another try
-                            telemetry.SetProperty("retried", true);
-
-                            // wait before next pass
-                            await Task.Delay(TimeSpan.FromSeconds(1));
-
-                            await Task.Yield();
-
-                            MessageCentre.InternalErrorWriteLine("Trying again to deploying assemblies");
-
-                            // !! need to use the deployment blob copy
-                            assemblyCopy = new List<byte[]>(assemblies);
-
-                            // can't skip erase
                             // no need to reboot device
                             if (!device.DebugEngine.DeploymentExecute(
                                 assemblyCopy,
@@ -357,13 +541,36 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                                 progressIndicator,
                                 logProgressIndicator))
                             {
-                                MessageCentre.InternalErrorWriteLine("*** ERROR: deployment failed ***");
+                                // if the first attempt fails, give it another try
+                                telemetry.SetProperty("retried", true);
 
-                                // throw exception to signal deployment failure
-                                throw telemetry.CompleteWith("DeployFailed", new DeploymentException("Deploy failed."));
+                                // wait before next pass
+                                await Task.Delay(TimeSpan.FromSeconds(1));
+
+                                await Task.Yield();
+
+                                MessageCentre.InternalErrorWriteLine("Trying again to deploying assemblies");
+
+                                // !! need to use the deployment blob copy
+                                assemblyCopy = new List<byte[]>(assemblies);
+
+                                // can't skip erase
+                                // no need to reboot device
+                                if (!device.DebugEngine.DeploymentExecute(
+                                    assemblyCopy,
+                                    false,
+                                    false,
+                                    progressIndicator,
+                                    logProgressIndicator))
+                                {
+                                    MessageCentre.InternalErrorWriteLine("*** ERROR: deployment failed ***");
+
+                                    // throw exception to signal deployment failure
+                                    throw telemetry.CompleteWith("DeployFailed", new DeploymentException("Deploy failed."));
+                                }
                             }
-                        }
-                    });
+                        });
+                    }
 
                     await Task.Yield();
 
