@@ -81,7 +81,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             NanoDeviceBase device,
             List<DeploymentAssembly> peCollection,
             List<byte[]> assemblies,
-            Microsoft.Build.Evaluation.Project project,
+            string startupPeVersion,
             TextWriter outputPaneWriter,
             IProgress<MessageWithProgress> progressIndicator,
             IProgress<string> logProgressIndicator,
@@ -94,8 +94,6 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             {
                 throw telemetry.CompleteWith("SigningKeyNotFound", new DeploymentException($"Couldn't find the signing key '{keyPath}'. Check the signing key in Tools > Options > .NET nanoFramework > Signing."));
             }
-
-            string targetPath = project.Properties.First(p => p.Name == "TargetPath").EvaluatedValue;
 
             Engine engine = device.DebugEngine;
 
@@ -115,9 +113,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             int writeAlignment = Math.Max(4, blocks.Count == 0 ? 0 : blocks.Max(b => b.ProgramAligment));
 
             // the version of the application: major.minor.revision+build
-            string pePath = Path.ChangeExtension(targetPath, ".pe");
-            string peVersion = peCollection.FirstOrDefault(a => string.Equals(a.Path, pePath, StringComparison.OrdinalIgnoreCase))?.Version ?? "0.0.0.0";
-            Version version = Version.TryParse(peVersion, out Version parsed) ? parsed : new Version(0, 0, 0, 0);
+            Version version = Version.TryParse(startupPeVersion, out Version parsed) ? parsed : new Version(0, 0, 0, 0);
             string imageVersion = $"{version.Major}.{version.Minor}.{Math.Max(version.Build, 0)}+{Math.Max(version.Revision, 0)}";
 
             // the signer works on a private copy of what is going to be deployed
@@ -190,7 +186,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
                 await Task.Run(async delegate
                 {
-                    if (!WriteSignedImage(engine, signedImage, progressIndicator, logProgressIndicator))
+                    if (!WriteSignedImage(engine, signedImage, progressIndicator, logProgressIndicator, cancellationToken))
                     {
                         // if the first attempt fails, give it another try
                         telemetry.SetProperty("retried", true);
@@ -199,7 +195,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
                         MessageCentre.InternalErrorWriteLine("Trying again to deploying the signed image");
 
-                        if (!WriteSignedImage(engine, signedImage, progressIndicator, logProgressIndicator))
+                        if (!WriteSignedImage(engine, signedImage, progressIndicator, logProgressIndicator, cancellationToken))
                         {
                             MessageCentre.InternalErrorWriteLine("*** ERROR: deployment failed ***");
 
@@ -225,7 +221,8 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             Engine engine,
             byte[] signedImage,
             IProgress<MessageWithProgress> progressIndicator,
-            IProgress<string> logProgressIndicator)
+            IProgress<string> logProgressIndicator,
+            CancellationToken cancellationToken)
         {
             var executionState = engine.GetExecutionMode();
 
@@ -244,6 +241,9 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
                 return false;
             }
+
+            // last chance to stop before the slot is erased and written
+            cancellationToken.ThrowIfCancellationRequested();
 
             // the primary slot: no swap, the image is used by the device as soon as the CLR is restarted
             MonitorImageErrorCode result = engine.WriteImage(
@@ -323,6 +323,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             await outputPaneWriter.WriteLineAsync($"Getting things ready to deploy assemblies to .NET nanoFramework device: {device.Description}.");
 
             bool needsToCloseMessageOutput = false;
+            string stageDir = null;
 
             // Get exclusive access to the device, but don't wait forever
             MessageCentre.InternalErrorWriteLine("Try to get exclusive access to the nanoDevice");
@@ -427,9 +428,31 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                     // build a list with the PE file corresponding to each DLL, referenced DLL and EXE
                     List<DeploymentAssembly> assemblyList = new List<DeploymentAssembly>();
 
+                    stageDir = Path.Combine(Path.GetTempPath(), "nanoFramework-" + Guid.NewGuid().ToString("N"));
+
+                    string startupPePath = Path.ChangeExtension(
+                        projectResult.Properties.First(p => p.Name == "TargetPath").EvaluatedValue,
+                        ".pe");
+                    string startupPeVersion = null;
+                    int stageIndex = 0;
+
                     foreach (string assemblyPath in assemblyPathsToDeploy)
                     {
-                        string pePath = Path.ChangeExtension(assemblyPath, ".pe");
+                        string sourcePePath = Path.ChangeExtension(assemblyPath, ".pe");
+                        string stageSubDir = Path.Combine(stageDir, (stageIndex++).ToString());
+                        string pePath = Path.Combine(stageSubDir, Path.GetFileName(sourcePePath));
+
+                        try
+                        {
+                            Directory.CreateDirectory(stageSubDir);
+                            File.Copy(sourcePePath, pePath, true);
+                        }
+                        catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                        {
+                            MessageCentre.InternalErrorWriteLine($"*** ERROR: {ex.Message} ***");
+
+                            throw telemetry.CompleteWith("BadPe", new DeploymentException($"Deploy failed. Couldn't read '{sourcePePath}'. Please rebuild the solution."));
+                        }
 
                         // read the assembly version from the PE header
                         PeAssemblyInfo peAssembly;
@@ -446,6 +469,11 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                         }
 
                         assemblyList.Add(new DeploymentAssembly(pePath, peAssembly.Version.ToString(4)));
+
+                        if (string.Equals(sourcePePath, startupPePath, StringComparison.OrdinalIgnoreCase))
+                        {
+                            startupPeVersion = peAssembly.Version.ToString(4);
+                        }
                     }
 
                     // if there are referenced projects, the assembly list contains repeated assemblies so need to use Linq Distinct()
@@ -523,7 +551,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
                     if (deploySigned)
                     {
-                        await DeploySignedImageAsync(device, peCollection, assemblies, projectResult, outputPaneWriter, progressIndicator, logProgressIndicator, telemetry, cancellationToken);
+                        await DeploySignedImageAsync(device, peCollection, assemblies, startupPeVersion ?? "0.0.0.0", outputPaneWriter, progressIndicator, logProgressIndicator, telemetry, cancellationToken);
                     }
                     else
                     {
@@ -709,6 +737,18 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             }
             finally
             {
+                if (stageDir != null)
+                {
+                    try
+                    {
+                        Directory.Delete(stageDir, true);
+                    }
+                    catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                    {
+                        MessageCentre.InternalErrorWriteLine($"Couldn't delete the temporary folder '{stageDir}': {ex.Message}");
+                    }
+                }
+
                 device.DebugEngine?.Stop();
 
                 MessageCentre.StopProgressMessage();
