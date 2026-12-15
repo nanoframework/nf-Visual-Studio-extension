@@ -27,9 +27,6 @@ namespace nanoFramework.Tools.VisualStudio.Extension
     {
         private const int ExclusiveAccessTimeout = 3000;
 
-        // MCUboot writes its own trailer at the tail of the slot, the image must not reach it
-        private const int McubootTrailerReserve = 1024;
-
         private static Package _package;
 
         private static string _informationalVersionAttributeStore;
@@ -78,16 +75,18 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             _package = package;
         }
 
-        // Signs the binary with all the assemblies built with the project and writes it to the deployment slot of the device,
+        // Signs the binary with all the assemblies to deploy and writes it to the deployment slot of the device,
         // which is equivalent to deploying the assemblies one by one.
         private static async Task DeploySignedImageAsync(
             NanoDeviceBase device,
             List<DeploymentAssembly> peCollection,
+            List<byte[]> assemblies,
             Microsoft.Build.Evaluation.Project project,
             TextWriter outputPaneWriter,
             IProgress<MessageWithProgress> progressIndicator,
             IProgress<string> logProgressIndicator,
-            TelemetryOperation telemetry)
+            TelemetryOperation telemetry,
+            CancellationToken cancellationToken)
         {
             string keyPath = NanoSettings.SigningKeyPath.Trim().Trim('"');
 
@@ -96,24 +95,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                 throw telemetry.CompleteWith("SigningKeyNotFound", new DeploymentException($"Couldn't find the signing key '{keyPath}'. Check the signing key in Tools > Options > .NET nanoFramework > Signing."));
             }
 
-            // the binary with all the assemblies, built with the project
             string targetPath = project.Properties.First(p => p.Name == "TargetPath").EvaluatedValue;
-            string binPath = Path.ChangeExtension(targetPath, ".bin");
-
-            if (!File.Exists(binPath))
-            {
-                throw telemetry.CompleteWith("BinNotFound", new DeploymentException($"Couldn't find the binary '{binPath}' to sign. Please rebuild the solution."));
-            }
-
-            // the binary has to be what is going to be deployed
-            long expectedSize = peCollection.Sum(a => (new FileInfo(a.Path).Length + 3) / 4 * 4);
-            DateTime lastPeWrite = peCollection.Max(a => File.GetLastWriteTimeUtc(a.Path));
-
-            if (new FileInfo(binPath).Length != expectedSize
-                || File.GetLastWriteTimeUtc(binPath) < lastPeWrite)
-            {
-                throw telemetry.CompleteWith("BinOutdated", new DeploymentException($"The binary '{binPath}' doesn't match the assemblies to deploy. Please rebuild the solution."));
-            }
 
             Engine engine = device.DebugEngine;
 
@@ -122,14 +104,14 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                 throw telemetry.CompleteWith("NoHeaderSize", new DeploymentException("The device doesn't report the size of the MCUboot image header, can't sign the image."));
             }
 
-            // the deployment region of the device, less the room that MCUboot keeps for its trailer
+            // the deployment region of the device
             List<DeploymentBlock> blocks = engine.FlashSectorMap
                 .Where(s => (s.Flags & Commands.Monitor_FlashSectorMap.c_MEMORY_USAGE_MASK) == Commands.Monitor_FlashSectorMap.c_MEMORY_USAGE_DEPLOYMENT)
                 .Select(s => s.ToDeploymentSector())
                 .ToList()
                 .ToDeploymentBlockList();
 
-            uint slotSize = (uint)Math.Max(0, blocks.Sum(b => b.Size) - McubootTrailerReserve);
+            uint slotSize = (uint)blocks.Sum(b => b.Size);
             int writeAlignment = Math.Max(4, blocks.Count == 0 ? 0 : blocks.Max(b => b.ProgramAligment));
 
             // the version of the application: major.minor.revision+build
@@ -138,75 +120,105 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             Version version = Version.TryParse(peVersion, out Version parsed) ? parsed : new Version(0, 0, 0, 0);
             string imageVersion = $"{version.Major}.{version.Minor}.{Math.Max(version.Build, 0)}+{Math.Max(version.Revision, 0)}";
 
-            string signedPath = Path.ChangeExtension(binPath, ".mcuboot.bin");
+            // the signer works on a private copy of what is going to be deployed
+            string workDir = Path.Combine(Path.GetTempPath(), "nanoFramework-" + Guid.NewGuid().ToString("N"));
+            string binPath = Path.Combine(workDir, "deployment.bin");
+            string signedPath = Path.Combine(workDir, "deployment.mcuboot.bin");
 
-            await outputPaneWriter.WriteLineAsync($"Signing {Path.GetFileName(binPath)} with {Path.GetFileName(keyPath)}...");
-
-            var signOutput = new List<string>();
-
-            int? exitCode = await McusignService.SignAsync(
-                binPath,
-                signedPath,
-                keyPath,
-                imageVersion,
-                engine.McubootHeaderSize,
-                slotSize,
-                writeAlignment,
-                line => { lock (signOutput) { signOutput.Add(line); } });
-
-            string[] lines;
-
-            lock (signOutput)
+            try
             {
-                lines = signOutput.ToArray();
-            }
+                Directory.CreateDirectory(workDir);
 
-            foreach (string line in lines)
-            {
-                await outputPaneWriter.WriteLineAsync(line);
-            }
-
-            if (exitCode is null)
-            {
-                throw telemetry.CompleteWith("SignerNotAvailable", new DeploymentException("Can't sign the image, the mcusign tool isn't available. See the output window for details."));
-            }
-
-            if (exitCode != 0)
-            {
-                telemetry.SetProperty("sign_exit_code", exitCode.Value);
-
-                throw telemetry.CompleteWith("SignFailed", new DeploymentException($"Signing the image failed (mcusign exit code {exitCode}). See the output window for details."));
-            }
-
-            byte[] signedImage = File.ReadAllBytes(signedPath);
-
-            await outputPaneWriter.WriteLineAsync($"Deploying {peCollection.Count:N0} assemblies to device as a signed image... Total size in bytes is {signedImage.Length}.");
-
-            MessageCentre.InternalErrorWriteLine($"Deploying {peCollection.Count:N0} assemblies to device as a signed image");
-
-            telemetry
-                .SetProperty("assembly_count", peCollection.Count)
-                .SetProperty("total_size_kb", (signedImage.Length + 1023) / 1024);
-
-            await Task.Run(async delegate
-            {
-                if (!WriteSignedImage(engine, signedImage, progressIndicator, logProgressIndicator))
+                using (FileStream bin = File.Create(binPath))
                 {
-                    // if the first attempt fails, give it another try
-                    telemetry.SetProperty("retried", true);
-
-                    await Task.Delay(TimeSpan.FromSeconds(1));
-
-                    MessageCentre.InternalErrorWriteLine("Trying again to deploying the signed image");
-
-                    if (!WriteSignedImage(engine, signedImage, progressIndicator, logProgressIndicator))
+                    foreach (byte[] assembly in assemblies)
                     {
-                        MessageCentre.InternalErrorWriteLine("*** ERROR: deployment failed ***");
-
-                        throw telemetry.CompleteWith("DeployFailed", new DeploymentException("Deploy failed."));
+                        bin.Write(assembly, 0, assembly.Length);
                     }
                 }
-            });
+
+                await outputPaneWriter.WriteLineAsync($"Signing the assemblies with {Path.GetFileName(keyPath)}...");
+
+                var signOutput = new List<string>();
+
+                int? exitCode = await McusignService.SignAsync(
+                    binPath,
+                    signedPath,
+                    keyPath,
+                    imageVersion,
+                    engine.McubootHeaderSize,
+                    slotSize,
+                    writeAlignment,
+                    line => { lock (signOutput) { signOutput.Add(line); } },
+                    cancellationToken);
+
+                string[] lines;
+
+                lock (signOutput)
+                {
+                    lines = signOutput.ToArray();
+                }
+
+                foreach (string line in lines)
+                {
+                    await outputPaneWriter.WriteLineAsync(line);
+                }
+
+                if (exitCode is null)
+                {
+                    throw telemetry.CompleteWith("SignerNotAvailable", new DeploymentException("Can't sign the image, the mcusign tool isn't available. See the output window for details."));
+                }
+
+                if (exitCode != 0)
+                {
+                    telemetry.SetProperty("sign_exit_code", exitCode.Value);
+
+                    throw telemetry.CompleteWith("SignFailed", new DeploymentException($"Signing the image failed (mcusign exit code {exitCode}). See the output window for details."));
+                }
+
+                byte[] signedImage = File.ReadAllBytes(signedPath);
+
+                await outputPaneWriter.WriteLineAsync($"Deploying {peCollection.Count:N0} assemblies to device as a signed image... Total size in bytes is {signedImage.Length}.");
+
+                MessageCentre.InternalErrorWriteLine($"Deploying {peCollection.Count:N0} assemblies to device as a signed image");
+
+                telemetry
+                    .SetProperty("assembly_count", peCollection.Count)
+                    .SetProperty("total_size_kb", (signedImage.Length + 1023) / 1024);
+
+                cancellationToken.ThrowIfCancellationRequested();
+
+                await Task.Run(async delegate
+                {
+                    if (!WriteSignedImage(engine, signedImage, progressIndicator, logProgressIndicator))
+                    {
+                        // if the first attempt fails, give it another try
+                        telemetry.SetProperty("retried", true);
+
+                        await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
+
+                        MessageCentre.InternalErrorWriteLine("Trying again to deploying the signed image");
+
+                        if (!WriteSignedImage(engine, signedImage, progressIndicator, logProgressIndicator))
+                        {
+                            MessageCentre.InternalErrorWriteLine("*** ERROR: deployment failed ***");
+
+                            throw telemetry.CompleteWith("DeployFailed", new DeploymentException("Deploy failed."));
+                        }
+                    }
+                });
+            }
+            finally
+            {
+                try
+                {
+                    Directory.Delete(workDir, true);
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                {
+                    MessageCentre.InternalErrorWriteLine($"Couldn't delete the temporary folder '{workDir}': {ex.Message}");
+                }
+            }
         }
 
         private static bool WriteSignedImage(
@@ -487,10 +499,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
                     MessageCentre.InternalErrorWriteLine($"Assemblies to deploy:");
 
-                    // the assemblies are only needed when they are deployed one by one or for the deployment image
-                    foreach (DeploymentAssembly peItem in deploySigned && !NanoSettings.GenerateDeploymentImage
-                        ? Enumerable.Empty<DeploymentAssembly>()
-                        : peCollection)
+                    foreach (DeploymentAssembly peItem in peCollection)
                     {
                         // append to the deploy blob the assembly
                         using (FileStream fs = File.Open(peItem.Path, FileMode.Open, FileAccess.Read))
@@ -514,7 +523,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
                     if (deploySigned)
                     {
-                        await DeploySignedImageAsync(device, peCollection, projectResult, outputPaneWriter, progressIndicator, logProgressIndicator, telemetry);
+                        await DeploySignedImageAsync(device, peCollection, assemblies, projectResult, outputPaneWriter, progressIndicator, logProgressIndicator, telemetry, cancellationToken);
                     }
                     else
                     {
@@ -575,7 +584,11 @@ namespace nanoFramework.Tools.VisualStudio.Extension
                     await Task.Yield();
 
                     // do we have to generate a deployment image?
-                    if (NanoSettings.GenerateDeploymentImage)
+                    if (NanoSettings.GenerateDeploymentImage && deploySigned)
+                    {
+                        await outputPaneWriter.WriteLineAsync("The deployment image can't be generated for a signed deployment, skipping it.");
+                    }
+                    else if (NanoSettings.GenerateDeploymentImage)
                     {
                         await Task.Run(async delegate
                         {
@@ -658,6 +671,11 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             catch (DeploymentException)
             {
                 // this exception is used to flag a failed deployment to VS, no need to show anything about the exception here
+                throw;
+            }
+            catch (OperationCanceledException)
+            {
+                // cancelled by the user, nothing to report
                 throw;
             }
             catch (DeviceAuthenticationFailedException)
