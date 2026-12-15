@@ -67,11 +67,12 @@ namespace nanoFramework.Tools.VisualStudio.Extension
     [ProvideService(typeof(NanoDeviceCommService), IsAsyncQueryable = true)]
     [ProvideService(typeof(VirtualDeviceService), IsAsyncQueryable = true)]
     [ProvideCodeGenerator(typeof(nFResXFileCodeGenerator), nFResXFileCodeGenerator.Name, nFResXFileCodeGenerator.Description, true, ProjectSystem = ProvideCodeGeneratorAttribute.CSharpProjectGuid)]
-    // the names of the options category and pages are in VSPackage.resx (200-204)
+    // the names of the options category and pages are in VSPackage.resx (200-205)
     [ProvideOptionPage(typeof(NanoOptionsPageGeneral), OptionsCategoryName, "General", 200, 201, true, Sort = 0)]
     [ProvideOptionPage(typeof(NanoOptionsPageUpdates), OptionsCategoryName, "Updates", 200, 202, true, Sort = 1)]
     [ProvideOptionPage(typeof(NanoOptionsPageVirtualDevice), OptionsCategoryName, "Virtual Device", 200, 203, true, Sort = 2)]
     [ProvideOptionPage(typeof(NanoOptionsPageDebugging), OptionsCategoryName, "Debugging", 200, 204, true, Sort = 3)]
+    [ProvideOptionPage(typeof(NanoOptionsPageSigning), OptionsCategoryName, "Signing", 200, 205, true, Sort = 4)]
     public sealed class NanoFrameworkPackage : AsyncPackage, Microsoft.VisualStudio.OLE.Interop.IOleCommandTarget
     {
         /// <summary>

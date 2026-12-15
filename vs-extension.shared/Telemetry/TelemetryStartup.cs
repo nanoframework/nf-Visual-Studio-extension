@@ -85,6 +85,8 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             { "show_internal_errors", NanoSettings.ShowInternalErrors },
             { "port_blacklist_set", !string.IsNullOrEmpty(NanoSettings.PortExclusionList) },
             { "process_stacktrace", NanoSettings.ProcessStackTrace },
+            { "signing_key_set", !string.IsNullOrEmpty(NanoSettings.SigningKeyPath) },
+            { "deploy_signed_binary", NanoSettings.DeploySignedBinary },
             { "network_discovery", NanoSettings.NetworkDiscoveryEnabled },
             { "mcuboot_smp_discovery", NanoSettings.McubootSmpDiscoveryEnabled },
             { "vd_network", NanoSettings.VirtualDeviceUsesNetwork },
