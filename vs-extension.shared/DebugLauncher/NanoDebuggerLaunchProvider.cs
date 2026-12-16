@@ -147,7 +147,7 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             // For a known project output assembly path, this shall contain the corresponding
             // ConfiguredProject:
             Dictionary<string, ConfiguredProject> configuredProjectsByOutputAssemblyPath =
-                new Dictionary<string, ConfiguredProject>();
+                new Dictionary<string, ConfiguredProject>(StringComparer.OrdinalIgnoreCase);
 
             // For a known ConfiguredProject, this shall contain the corresponding project output assembly
             // path:
@@ -165,12 +165,8 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             // This HashSet shall contain a list of full paths to all assemblies to be deployed, including
             // the compiled output assemblies of our solution's project and also all assemblies such as
             // NuGet packages referenced by those projects.
-            // The HashSet will take care of only containing any string once even if added multiple times.
-            // However, this is dependent on getting all paths always in the same casing.
-            // Be aware that on file systems which ignore casing, we would end up having assemblies added
-            // more than once here if the GetFullPathAsync() methods used below should not always reliably
-            // return the path to the same assembly in the same casing.
-            HashSet<string> assemblyPathsToDeploy = new HashSet<string>();
+            // Windows paths are case-insensitive.
+            HashSet<string> assemblyPathsToDeploy = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             // Starting with the startup project, collect all assemblies to be deployed.
             // This will only add assemblies of projects which are actually referenced directly or

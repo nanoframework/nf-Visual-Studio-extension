@@ -73,55 +73,66 @@ namespace nanoFramework.Tools.VisualStudio.Extension
             HashSet<string> assemblyPathsToDeploy,
             ConfiguredProject project)
         {
+            await CollectAssembliesToDeployAsync(
+                configuredProjectsByOutputAssemblyPath,
+                outputAssemblyPathsByConfiguredProject,
+                assemblyPathsToDeploy,
+                project,
+                new HashSet<ConfiguredProject>());
+        }
+
+        private static async Task CollectAssembliesToDeployAsync(
+            Dictionary<string, ConfiguredProject> configuredProjectsByOutputAssemblyPath,
+            Dictionary<ConfiguredProject, string> outputAssemblyPathsByConfiguredProject,
+            HashSet<string> assemblyPathsToDeploy,
+            ConfiguredProject project,
+            HashSet<ConfiguredProject> visitedProjects)
+        {
             string path;
+
+            if (!visitedProjects.Add(project))
+            {
+                return;
+            }
 
             // Get the full path to the compiled assembly of this project by looking in the already collected
             // dictionary:
             path = outputAssemblyPathsByConfiguredProject[project];
 
-            // Did we process this assembly already?
-            if (assemblyPathsToDeploy.Add(path))
+            assemblyPathsToDeploy.Add(path);
+
+            // Collect the paths to all referenced assemblies of the configured project, such as NuGet references:
+            foreach (IAssemblyReference assemblyReference in
+                     await project.Services.AssemblyReferences.GetResolvedReferencesAsync())
             {
-                // We did not process this assembly yet, but now its output assembly path is included for deployment.
-
-                // Collect the paths to all referenced assemblies of the configured project, such as NuGet references:
-                foreach (IAssemblyReference assemblyReference in
-                         await project.Services.AssemblyReferences.GetResolvedReferencesAsync())
+                if (await ShouldDeployToNanoDeviceAsync(assemblyReference))
                 {
-                    if (await ShouldDeployToNanoDeviceAsync(assemblyReference))
-                    {
-                        // As assemblyPathsToDeploy is a HashSet, the same path will not occure more than once even if added
-                        // more than once by distinct projects referencing the same NuGet package for example.
-                        assemblyPathsToDeploy.Add(await assemblyReference.GetFullPathAsync());
-                    }
+                    assemblyPathsToDeploy.Add(await assemblyReference.GetFullPathAsync());
                 }
+            }
 
-                // Recursively process referenced projects in the solution:
-                foreach (IBuildDependencyProjectReference projectReference in
-                         await project.Services.ProjectReferences.GetResolvedReferencesAsync())
+            // Recursively process referenced projects in the solution:
+            foreach (IBuildDependencyProjectReference projectReference in
+                     await project.Services.ProjectReferences.GetResolvedReferencesAsync())
+            {
+                // Get the path to the compiled output assembly of this project reference:
+                path = await projectReference.GetFullPathAsync();
+
+                // There should be a configured project for that path. As we collected all ConfiguredProjects and
+                // their output paths in advance, we can find the project by using the corresponding Dictionary.
+                if (configuredProjectsByOutputAssemblyPath.ContainsKey(path))
                 {
-                    // Get the path to the compiled output assembly of this project reference:
-                    path = await projectReference.GetFullPathAsync();
-
-                    // There should be a configured project for that path. As we collected all ConfiguredProjects and
-                    // their output paths in advance, we can find the project by using the corresponding Dictionary.
-                    if (configuredProjectsByOutputAssemblyPath.ContainsKey(path))
-                    {
-
-                        // Recursively process this referenced project to collect what assemblies it consists of:
-                        await CollectAssembliesToDeployAsync(
-                            configuredProjectsByOutputAssemblyPath,
-                            outputAssemblyPathsByConfiguredProject,
-                            assemblyPathsToDeploy,
-                            configuredProjectsByOutputAssemblyPath[path]);
-
-                    }
-                    else
-                    {
-                        // If this ever happens, check whether the "same" path does come along in different casing.
-                        // If so, consider improving this code to correctly handle that case.
-                        throw new DeploymentException($"No ConfiguredProject found for output assembly path: {path}");
-                    }
+                    // Recursively process this referenced project to collect what assemblies it consists of:
+                    await CollectAssembliesToDeployAsync(
+                        configuredProjectsByOutputAssemblyPath,
+                        outputAssemblyPathsByConfiguredProject,
+                        assemblyPathsToDeploy,
+                        configuredProjectsByOutputAssemblyPath[path],
+                        visitedProjects);
+                }
+                else
+                {
+                    throw new DeploymentException($"No ConfiguredProject found for output assembly path: {path}");
                 }
             }
         }
