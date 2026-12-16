@@ -94,6 +94,28 @@ namespace nanoFramework.Tools.VisualStudio.Extension
 
         #endregion
 
+        #region signing
+
+        /// <summary>
+        /// PEM private key used to sign the deployment image. Empty to not sign, the default.
+        /// </summary>
+        public static string SigningKeyPath
+        {
+            get => Get(string.Empty);
+            set => Set(value ?? string.Empty);
+        }
+
+        /// <summary>
+        /// Deploy the application as a signed image, which needs <see cref="SigningKeyPath"/>. Default is <see langword="false"/>.
+        /// </summary>
+        public static bool DeploySignedBinary
+        {
+            get => Get(false);
+            set => Set(value);
+        }
+
+        #endregion
+
         #region network devices
 
         /// <summary>
