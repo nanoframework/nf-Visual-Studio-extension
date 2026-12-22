@@ -307,9 +307,9 @@
       },
       "nanoFramework.Tools.MetadataProcessor.MsBuildTask": {
         "type": "Direct",
-        "requested": "[4.0.0-preview.146, )",
-        "resolved": "4.0.0-preview.146",
-        "contentHash": "tl+z8l9HvB3jy51Sd5FzTefSdwrOXPRhyyugqEF5/3JpGthsMCCGUhVeKGSL6Sce5JWRtTT5KS2R75KO15hhWw=="
+        "requested": "[4.0.0-preview.156, )",
+        "resolved": "4.0.0-preview.156",
+        "contentHash": "a/r31JG2bGOSgjYkZZAf0Jn7k3xe2/O7JP13hbR6G27YGaKbHfPPxX7X5iGVPlZ8+nf2CXg2ESrrD3AgwwWQnA=="
       },
       "Nerdbank.GitVersioning": {
         "type": "Direct",
